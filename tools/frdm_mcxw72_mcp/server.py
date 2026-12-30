@@ -42,7 +42,7 @@ MAX_MCP_MESSAGE_BYTES = 1 * 1024 * 1024
 MAX_CM33_FLASH_BYTES = 2 * 1024 * 1024  # 2 MiB @ 0x00000000..0x001FFFFF
 ALLOWED_CONFIGS = ("nsh", "sensor", "full")
 ALLOWED_BUILD_ACTIONS = ("build", "clean")
-ALLOWED_PHASES = ("1", "2", "3", "all")
+ALLOWED_PHASES = ("1", "2", "3", "4", "all")
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_JLINK_DEVICE = "MCXW727C_M33_0"
 DEFAULT_JLINK_SPEED = "4000"
@@ -56,8 +56,13 @@ ALLOWED_READ_RANGES: Tuple[Tuple[int, int, str], ...] = (
     (0x4001C000, 0x4001C500, "MRCC0 clock control"),
     (0x4001E000, 0x4001E400, "SCG0 clock status"),
     (0x4001F000, 0x4001F020, "CCM32K 32 kHz oscillator control/status"),
+    (0x40023000, 0x40023010, "CRC0 hardware CRC engine"),
+    (0x4002C000, 0x4002C040, "RTC 32.768 kHz real-time clock"),
     (0x4002D000, 0x4002D010, "LPTMR0 timer registers"),
+    (0x4002F000, 0x4002F060, "LPIT0 periodic interrupt timer"),
+    (0x40031000, 0x40031088, "TPM0 3-channel RGB PWM registers"),
     (0x4003B000, 0x4003B054, "FlexCAN0 control/timing/mask/flag registers"),
+    (0x4003BC00, 0x4003BC20, "FlexCAN0 CAN-FD FDCTRL/FDCBT registers"),
     (0xE0002000, 0xE0002028, "Cortex-M33 FPB control & COMP0..7"),
     (0xE000ED00, 0xE000ED40, "Cortex-M33 SCB CPUID/CFSR/HFSR/DFSR/MMFAR"),
     (0xE000EDF0, 0xE000EE00, "Cortex-M33 CoreDebug DHCSR/DEMCR"),
@@ -319,7 +324,7 @@ def tool_build_firmware(args: Dict[str, Any]) -> Dict[str, Any]:
 
 def tool_run_renode_suite(args: Dict[str, Any]) -> Dict[str, Any]:
     phase = args.get("phase", "all")
-    phases = ["1", "2", "3"] if phase == "all" else [phase]
+    phases = ["1", "2", "3", "4"] if phase == "all" else [phase]
 
     results: Dict[str, Any] = {}
     all_ok = True

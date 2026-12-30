@@ -45,4 +45,9 @@ config FRDM_MCXW72_CANCTL
 	default n
 	depends on MCXW72_FLEXCAN0 && NETDEV_IOCTL && NETDEV_CAN_BITRATE_IOCTL
 
+config FRDM_MCXW72_PWMCTL
+	bool "Install out-of-tree NSH utility 'pwmctl' (TPM0 RGB PWM control & selftest)"
+	default n
+	depends on MCXW72_TPM0_PWM
+
 endif

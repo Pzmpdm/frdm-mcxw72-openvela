@@ -108,6 +108,8 @@ def main() -> int:
         out_can_500 = run("canctl set 500 75", 0.5)
         out_can_up2 = run("ifup can0", 0.6)
         out_if_up2 = run("ifconfig", 0.6)
+        out_pwm_test = run("pwmctl test", 1.2)
+        out_pwm_ramp = run("pwmctl ramp 1000 3 60", 1.8)
         out_free = run("free", 0.6)
 
         # Wait so total elapsed between /proc/uptime samples is >= 5s (verifies WDOG0 disabled)
@@ -150,8 +152,8 @@ def main() -> int:
     checks = [
         ("NSH prompt (openvela>)", "openvela>" in out_prompt or "openvela>" in out_uname),
         ("uname reports NuttX on frdm-mcxw72", ("NuttX" in out_uname) and ("frdm-mcxw72" in out_uname)),
-        ("/dev nodes registered (mtd0, timer0, userleds, buttons, i2c1, uorb)",
-         all(k in out_dev for k in ("mtd0", "timer0", "userleds", "buttons", "i2c1", "uorb"))),
+        ("/dev nodes registered (mtd0, timer0, pwm0, userleds, buttons, i2c1, uorb)",
+         all(k in out_dev for k in ("mtd0", "timer0", "pwm0", "userleds", "buttons", "i2c1", "uorb"))),
         ("/dev/uorb sensors registered (sensor_accel0, sensor_light0)",
          ("sensor_accel0" in out_uorb) and ("sensor_light0" in out_uorb)),
         ("LPI2C1 100 kHz scan detects real FXLS8964AF @ 0x19",
@@ -179,6 +181,12 @@ def main() -> int:
          ("can0 bitrate=1000 samplep=87" in out_can_get1000) and
          ("ifdown can0...OK" in out_can_down1000) and
          ("canctl set OK: can0 bitrate=500" in out_can_500)),
+        ("TPM0 Phase 4B.1 RGB PWM (/dev/pwm0 selftest + negative controls + RGB ramp)",
+         ("pwmctl test SUMMARY: failed=0" in out_pwm_test) and
+         ("freq=0 rejected EINVAL" in out_pwm_test) and
+         ("ch=4 rejected EINVAL" in out_pwm_test) and
+         ("userleds SETALL issued (D14 ON, D13 isolated)" in out_pwm_test) and
+         ("pwmctl RAMP OK freq=1000 steps=3" in out_pwm_ramp)),
         (f"Heap healthy (free={free_bytes} B > 180000 B)", free_bytes > 180000),
         (f"No WDOG0 reset (monotonic /proc/uptime {t1:.2f}s -> {t2:.2f}s, delta={uptime_delta:.2f}s >= 5.0s)",
          (uptime_delta >= 5.0) and (t2 > t1) and no_boot_banner),

@@ -29,3 +29,13 @@ if(CONFIG_FRDM_MCXW72_CANCTL)
     SRCS
     mcxw72_canctl.c)
 endif()
+
+if(CONFIG_FRDM_MCXW72_PWMCTL)
+  nuttx_add_application(
+    NAME
+    pwmctl
+    STACKSIZE
+    2048
+    SRCS
+    mcxw72_pwmctl.c)
+endif()

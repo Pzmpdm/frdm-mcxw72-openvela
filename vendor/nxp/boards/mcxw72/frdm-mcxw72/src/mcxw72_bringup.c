@@ -36,6 +36,10 @@
 #  include "mcxw72_lptmr.h"
 #endif
 
+#ifdef CONFIG_MCXW72_TPM0_PWM
+#  include "mcxw72_tpm.h"
+#endif
+
 #include "frdm_mcxw72.h"
 
 int frdm_mcxw72_bringup(void)
@@ -172,6 +176,15 @@ int frdm_mcxw72_bringup(void)
   if (ret < 0)
     {
       serr("ERROR: mcxw72_lptmr_initialize(/dev/timer0) failed: %d\n", ret);
+      status = ret;
+    }
+#endif
+
+#ifdef CONFIG_MCXW72_TPM0_PWM
+  ret = mcxw72_tpm_pwm_initialize("/dev/pwm0", 0);
+  if (ret < 0)
+    {
+      serr("ERROR: mcxw72_tpm_pwm_initialize(/dev/pwm0) failed: %d\n", ret);
       status = ret;
     }
 #endif

@@ -18,9 +18,13 @@
 #define MCXW72_SCG0_BASE        0x4001E000u
 #define MCXW72_CCM32K_BASE      0x4001F000u
 #define MCXW72_FMU0_BASE        0x40020000u
+#define MCXW72_CRC0_BASE        0x40023000u
+#define MCXW72_RTC_BASE         0x4002C000u
 #define MCXW72_LPTMR0_BASE      0x4002D000u
 #define MCXW72_LPTMR1_BASE      0x4002E000u
 #define MCXW72_LPIT0_BASE       0x4002F000u
+#define MCXW72_TPM0_BASE        0x40031000u
+#define MCXW72_TPM1_BASE        0x40032000u
 #define MCXW72_LPI2C0_BASE      0x40033000u
 #define MCXW72_LPI2C1_BASE      0x40034000u
 #define MCXW72_LPSPI0_BASE      0x40036000u
@@ -44,6 +48,7 @@
 #define MCXW72_WDOG_CS_OFFSET       0x00u
 #define MCXW72_WDOG_CNT_OFFSET      0x04u
 #define MCXW72_WDOG_TOVAL_OFFSET    0x08u
+#define MCXW72_WDOG_WIN_OFFSET      0x0Cu
 #define MCXW72_WDOG_UNLOCK_KEY      0xD928C520u
 #define MCXW72_WDOG_CS_EN           (1u << 7)
 #define MCXW72_WDOG_CS_UPDATE       (1u << 5)
@@ -66,7 +71,11 @@
 
 /* MRCC0 Peripheral Clock Control Register Offsets */
 
+#define MCXW72_MRCC_WDOG0_OFF       0x068u
+#define MCXW72_MRCC_CRC0_OFF        0x08Cu
 #define MCXW72_MRCC_LPIT0_OFF       0x0BCu
+#define MCXW72_MRCC_TPM0_OFF        0x0C4u
+#define MCXW72_MRCC_TPM1_OFF        0x0C8u
 #define MCXW72_MRCC_LPI2C0_OFF      0x0CCu
 #define MCXW72_MRCC_LPI2C1_OFF      0x0D0u
 #define MCXW72_MRCC_LPSPI0_OFF      0x0D8u

@@ -59,6 +59,13 @@ config MCXW72_LPTMR0
 	default n
 	select TIMER
 
+config MCXW72_TPM0_PWM
+	bool "TPM0 (3-Channel RGB PWM /dev/pwm0 on PTA21/PTA20/PTA19)"
+	default n
+	select ARCH_HAVE_PWM_MULTICHAN
+	select PWM
+	select PWM_MULTICHAN
+
 endmenu
 
 endif

@@ -16,6 +16,19 @@
 #include <arch/board/board.h>
 
 #include "mcxw72_gpio.h"
+#ifdef CONFIG_MCXW72_TPM0_PWM
+#  include "mcxw72_tpm.h"
+#endif
+
+static inline bool mcxw72_led_owned_by_pwm(int led)
+{
+#ifdef CONFIG_MCXW72_TPM0_PWM
+  return (led != BOARD_LED_USER_BLUE) && mcxw72_tpm0_owns_d13();
+#else
+  (void)led;
+  return false;
+#endif
+}
 
 struct mcxw72_led_pin_s
 {
@@ -66,12 +79,21 @@ void board_autoled_on(int led)
       case LED_HEAPALLOCATE:
       case LED_IRQSENABLED:
       case LED_STACKCREATED:
-        mcxw72_gpio_write(MCXW72_PORTA, 19u, false); /* Green ON */
+        if (!mcxw72_led_owned_by_pwm(BOARD_LED_GREEN))
+          {
+            mcxw72_gpio_write(MCXW72_PORTA, 19u, false); /* Green ON */
+          }
         break;
       case LED_ASSERTION:
       case LED_PANIC:
-        mcxw72_gpio_write(MCXW72_PORTA, 21u, false); /* Red ON */
-        mcxw72_gpio_write(MCXW72_PORTA, 19u, true);  /* Green OFF */
+        if (!mcxw72_led_owned_by_pwm(BOARD_LED_RED))
+          {
+            mcxw72_gpio_write(MCXW72_PORTA, 21u, false); /* Red ON */
+          }
+        if (!mcxw72_led_owned_by_pwm(BOARD_LED_GREEN))
+          {
+            mcxw72_gpio_write(MCXW72_PORTA, 19u, true);  /* Green OFF */
+          }
         break;
       default:
         break;
@@ -80,7 +102,8 @@ void board_autoled_on(int led)
 
 void board_autoled_off(int led)
 {
-  if (led == LED_PANIC || led == LED_ASSERTION)
+  if ((led == LED_PANIC || led == LED_ASSERTION) &&
+      !mcxw72_led_owned_by_pwm(BOARD_LED_RED))
     {
       mcxw72_gpio_write(MCXW72_PORTA, 21u, true);
     }
@@ -96,7 +119,7 @@ uint32_t board_userled_initialize(void)
 void board_userled(int led, bool ledon)
 {
   mcxw72_leds_hw_init();
-  if (led >= 0 && led < BOARD_NLEDS)
+  if (led >= 0 && led < BOARD_NLEDS && !mcxw72_led_owned_by_pwm(led))
     {
       /* Active-low: ledon=true drives pin LOW */
 
@@ -111,7 +134,10 @@ void board_userled_all(uint32_t ledset)
   mcxw72_leds_hw_init();
   for (i = 0; i < BOARD_NLEDS; i++)
     {
-      bool on = ((ledset & (1u << i)) != 0u);
-      mcxw72_gpio_write(g_led_pins[i].port, g_led_pins[i].pin, !on);
+      if (!mcxw72_led_owned_by_pwm(i))
+        {
+          bool on = ((ledset & (1u << i)) != 0u);
+          mcxw72_gpio_write(g_led_pins[i].port, g_led_pins[i].pin, !on);
+        }
     }
 }

@@ -225,11 +225,19 @@ vbat0: Memory.ArrayMemory @ { sysbus 0x4002B000; sysbus 0x5002B000 }
 rtc0: Memory.ArrayMemory @ { sysbus 0x4002C000; sysbus 0x5002C000 }
     size: 0x1000
 
-tpm0: Memory.ArrayMemory @ { sysbus 0x40031000; sysbus 0x50031000 }
-    size: 0x1000
+tpm0: Timers.NXP_TPM @ {
+        sysbus 0x40031000;
+        sysbus 0x50031000
+    }
+    frequency: 16000000
+    IRQ -> nvic@37
 
-tpm1: Memory.ArrayMemory @ { sysbus 0x40032000; sysbus 0x50032000 }
-    size: 0x1000
+tpm1: Timers.NXP_TPM @ {
+        sysbus 0x40032000;
+        sysbus 0x50032000
+    }
+    frequency: 16000000
+    IRQ -> nvic@38
 
 rfmc: Memory.ArrayMemory @ { sysbus 0x40040000; sysbus 0x50040000 }
     size: 0x1000
