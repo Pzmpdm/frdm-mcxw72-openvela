@@ -6,6 +6,7 @@
 #define __VENDOR_NXP_CHIPS_MCXW72_MCXW72_FLEXCAN_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 int  mcxw72_flexcan_initialize(int intf);
 int  mcxw72_flexcan_set_loopback(int intf, bool enable);

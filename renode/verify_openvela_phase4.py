@@ -423,7 +423,7 @@ def main() -> int:
          ("1kHz 25/50/75% GET round-trip" in st_pwm_test) and
          ("live update 100/0/50%" in st_pwm_test) and
          ("pwmctl test SUMMARY: failed=0" in st_pwm_test) and
-         bool(re.search(r"pwmctl race SUMMARY: cycles=20 d14_ops=[1-9]\d* d13_glitches=0", st_pwm_test))),
+         bool(re.search(r"pwmctl race SUMMARY: cycles=20 d14_ops=[1-9]\d* d14_during_pwm=[1-9]\d* d13_glitches=0", st_pwm_test))),
         ("4B.1: Live 1 kHz 25%/50%/75% TPM0 regs exact (CMOD=1/PS=0, TOF=1, MOD=15999, CnSC=0x24, CnV=4000/8000/12000)",
          ("pwmctl RUNNING freq=1000" in st_pwm_1k) and
          ((sc_1k & 0x1F) == 0x08) and ((sc_1k & 0x80) != 0) and (mod_1k == 15999) and

@@ -7,7 +7,7 @@ Reproducible real-silicon verification record for the **openvela (Apache NuttX)*
 - **Board**: NXP FRDM-MCXW72 (`MCXW727CMFTBT`, Cortex-M33 r0p4, `VTref = 3.300 V`)
 - **Debug Probe**: On-board MCU-Link (SEGGER J-Link MCU-Link V1, `S/N: 1063531518`, SWD @ `4000 kHz`, device `MCXW727C_M33_0`)
 - **Console**: `/dev/cu.usbmodem0010635315181` (`LPUART1`, `115200 8N1`)
-- **Firmware Artifact (`full`)**: `out/frdm_mcxw72_full/nuttx.bin` (`328,560` bytes, SHA-256 `b7d6731a8905fc542e0682b78d1b33c0de389f0262eb8791af90644a70eac81a`)
+- **Firmware Artifact (`full`)**: `out/frdm_mcxw72_full/nuttx.bin` (`328,616` bytes, SHA-256 `43c2d1c941f169ae33b914436b857aacc46a6d5f974e8d1fab2655ef66deabc2`)
 - **Flash Safety**: Flashed via hardened MCP `jlink_safe_flash` strictly to CM33_0 application region (`0x00000000`, ELF-to-BIN match + `loadbin` + `verifybin` verified byte-for-byte, `fpb_clear_verified=true`, `nbu_access_requested=false`). No mass-erase executed; factory NBU radio firmware (`0x48800000`) and external SPI NOR Flash (`/dev/mtd0`) contents untouched.
 
 ## Reproduction Commands
@@ -47,7 +47,7 @@ Reproducible real-silicon verification record for the **openvela (Apache NuttX)*
 
 ## Phase 4A.2 ISO CAN-FD Real-Silicon Qualification (`frdm-mcxw72:canfd`)
 
-- **Firmware Artifact**: `out/frdm_mcxw72_canfd/nuttx.bin` (`330,852` bytes, SHA-256 `82c0d3f0e692268521e89c34421ff2f29eecbda922e5bd89c3b44d71b099d3c7`), flashed via hardened MCP `jlink_safe_flash` (`fpb_clear_verified=true`, `nbu_access_requested=false`).
+- **Firmware Artifact**: `out/frdm_mcxw72_canfd/nuttx.bin` (`330,908` bytes, SHA-256 `40252a572edbad9180e039b211ea58375a0d2de3dc25041a835c8a3387ed93f4`), flashed via hardened MCP `jlink_safe_flash` (`fpb_clear_verified=true`, `nbu_access_requested=false`).
 - **Normal Bus-Mode Register Readback (allowlisted J-Link)**:
   - `MCR (0x4003B000) = 0x00830806` (`FDEN=1`, `MAXMB=6` -> `7 x 72B` MBs in 512 B MB RAM, `IRMQ=1`, `SRXDIS=1`)
   - `CTRL1 (0x4003B004) = 0x05630005` (`LPB=0`, `PRESDIV=5`)

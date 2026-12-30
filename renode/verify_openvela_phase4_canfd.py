@@ -230,12 +230,27 @@ def main() -> int:
     pend_tx_a = parse_int(st_sat_a_raw, "FD_PENDING_TX_A")
     pend_tx_b = parse_int(st_sat_b_raw, "FD_PENDING_TX_B")
 
-    sat_ids = [0x501, 0x503, 0x505, 0x507, 0x509]
-    sat_rx_ok = all(re.search(rf"can0\s+{cid:03X}\s+\[12\]", st_sat_a) for cid in sat_ids)
+    sat_expected = [
+        (0x501, r"01\s+02\s+03\s+04\s+05\s+06\s+07\s+08\s+09\s+0A\s+0B\s+0C"),
+        (0x503, r"11\s+12\s+13\s+14\s+15\s+16\s+17\s+18\s+19\s+1A\s+1B\s+1C"),
+        (0x505, r"21\s+22\s+23\s+24\s+25\s+26\s+27\s+28\s+29\s+2A\s+2B\s+2C"),
+        (0x507, r"31\s+32\s+33\s+34\s+35\s+36\s+37\s+38\s+39\s+3A\s+3B\s+3C"),
+        (0x509, r"41\s+42\s+43\s+44\s+45\s+46\s+47\s+48\s+49\s+4A\s+4B\s+4C"),
+    ]
+    sat_rx_ok = all(
+        re.search(rf"can0\s+{cid:03X}\s+\[12\]\s+{pat}", st_sat_a)
+        for cid, pat in sat_expected
+    )
+    rollback_diag_ok = "ERROR: FlexCAN0 enter freeze on ifdown failed" in st_sat_a
 
     m_poll = re.search(r"canctl pollwait DONE ret=(\d+) revents=0x([0-9a-fA-F]+)", st_sat_b)
     poll_ok = bool(m_poll) and int(m_poll.group(1)) == 1 and ((int(m_poll.group(2), 16) & 0x18) == 0x18)
-    no_stale_escape = ("id=0x536" not in peer_text) and ("id=0x538" not in peer_text) and ("id=0x530" not in peer_text)
+    forced_down_diag_ok = "ERROR: FlexCAN0 ifdown rollback exit-freeze failed" in st_sat_b
+    stale_ids = ("id=0x530", "id=0x532", "id=0x534", "id=0x536", "id=0x538")
+    no_stale_escape = all(sid not in peer_text for sid in stale_ids)
+    # Split st_sat_b at `ifup can0` so we assert BOTH queued senders failed BEFORE recovery!
+    pre_recovery_b = st_sat_b.split("ifup can0", 1)[0]
+    both_senders_failed_pre_recovery = pre_recovery_b.count("write: Error") >= 2
 
     checks = [
         ("Renode exited cleanly (rc == 0)", proc.returncode == 0),
@@ -265,12 +280,12 @@ def main() -> int:
          ("fdtest SUMMARY mode=peer failed=0" in st_all16) and
          (illegal_hw_drops == 0) and
          ("id=0x360" not in peer_text)),
-        ("M-03A: Successful freeze rollback UNDER active 3-MB FD saturation preserves all 5 frames (forced_down_count==0)",
-         (pend_tx_a == 3) and ("can0 forced_down_count=0" in st_sat_a) and sat_rx_ok),
-        ("M-03B: Forced-DOWN UNDER active 3-MB FD saturation wakes poll() (0x18), rejects queued frames (0 stale escape) & recovers 510->511",
-         (pend_tx_b == 3) and poll_ok and ("can0 forced_down_count=1" in st_sat_b) and
+        ("M-03A: Successful freeze rollback UNDER active 3-MB FD saturation emits rollback diag & preserves all 5 12B payloads",
+         (pend_tx_a == 3) and rollback_diag_ok and ("can0 forced_down_count=0" in st_sat_a) and sat_rx_ok),
+        ("M-03B: Forced-DOWN UNDER active 3-MB FD saturation wakes poll() (0x18), fails BOTH queued senders pre-recovery, blocks all 5 stale IDs & recovers 510->511",
+         (pend_tx_b == 3) and forced_down_diag_ok and poll_ok and ("can0 forced_down_count=1" in st_sat_b) and
          bool(re.search(r"can0.*DOWN\s+mtu\s+72", st_sat_b)) and
-         ("write: Error" in st_sat_b) and no_stale_escape and
+         both_senders_failed_pre_recovery and no_stale_escape and
          ("ifup can0...OK" in st_sat_b) and
          bool(re.search(r"can0\s+511\s+\[12\]\s+DE\s+AD\s+BE\s+EF\s+CA\s+FE\s+BA\s+BE\s+11\s+22\s+33\s+44", st_sat_b))),
     ]

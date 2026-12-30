@@ -202,7 +202,7 @@ def main() -> int:
          ("freq=0 rejected EINVAL" in out_pwm_test) and
          ("ch=4 rejected EINVAL" in out_pwm_test) and
          ("userleds SETALL issued (D14 ON, D13 isolated)" in out_pwm_test) and
-         bool(re.search(r"pwmctl race SUMMARY: cycles=20 d14_ops=[1-9]\d* d13_glitches=0", out_pwm_race)) and
+         bool(re.search(r"pwmctl race SUMMARY: cycles=20 d14_ops=[1-9]\d* d14_during_pwm=[1-9]\d* d13_glitches=0", out_pwm_race)) and
          ("pwmctl RAMP OK freq=1000 steps=3" in out_pwm_ramp)),
         ("WDOG0 Phase 4B.2 watchdog (/dev/watchdog0 stopped at boot, keepalive + clean stop + >2x obs)",
          ("watchdog0 active=0" in out_wdog_st) and

@@ -331,9 +331,11 @@ static int run_race_test(void)
       return 1;
     }
 
+  uint32_t d14_during_pwm = 0u;
   for (cycle = 0; cycle < 20; cycle++)
     {
       int fd = open("/dev/pwm0", O_RDONLY);
+      uint32_t d14_before;
       int sample;
 
       if (fd < 0)
@@ -341,6 +343,8 @@ static int run_race_test(void)
           glitches++;
           break;
         }
+
+      d14_before = g_race_d14_toggles;
 
       /* While /dev/pwm0 is open-and-stopped, D13 PDOR bits [21:19] MUST
        * remain HIGH (111b = active-low OFF) despite concurrent userleds writes. */
@@ -354,22 +358,29 @@ static int run_race_test(void)
           sched_yield();
         }
 
-      (void)apply_raw(fd, 1000u, 0x4000u, 0x8000u, 0xC000u, true);
+      if (apply_raw(fd, 1000u, 0x4000u, 0x8000u, 0xC000u, true) < 0)
+        {
+          glitches++;
+        }
       sched_yield();
-      (void)ioctl(fd, PWMIOC_STOP, 0);
+      if (ioctl(fd, PWMIOC_STOP, 0) < 0)
+        {
+          glitches++;
+        }
       if (((*gpioa_pdor) & d13_mask) != d13_mask)
         {
           glitches++;
         }
+      d14_during_pwm += (g_race_d14_toggles - d14_before);
       close(fd);
     }
 
   g_race_stop = true;
   pthread_join(th, NULL);
 
-  printf("pwmctl race SUMMARY: cycles=20 d14_ops=%lu d13_glitches=%d\n",
-         (unsigned long)g_race_d14_toggles, glitches);
-  return (glitches == 0 && g_race_d14_toggles > 0u) ? 0 : 1;
+  printf("pwmctl race SUMMARY: cycles=20 d14_ops=%lu d14_during_pwm=%lu d13_glitches=%d\n",
+         (unsigned long)g_race_d14_toggles, (unsigned long)d14_during_pwm, glitches);
+  return (glitches == 0 && d14_during_pwm > 0u) ? 0 : 1;
 }
 
 int main(int argc, char *argv[])

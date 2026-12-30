@@ -25,12 +25,23 @@
 
 static bool parse_u16_strict(const char *s, uint16_t *out)
 {
+  const char *p;
   char *end = NULL;
   unsigned long val;
 
-  if (s == NULL || s[0] == '\0' || s[0] == '-' || s[0] == '+')
+  if (s == NULL || s[0] == '\0')
     {
       return false;
+    }
+
+  /* Reject leading whitespace, signs, or any non-ASCII decimal digit (R2-m-01) */
+
+  for (p = s; *p != '\0'; p++)
+    {
+      if (*p < '0' || *p > '9')
+        {
+          return false;
+        }
     }
 
   errno = 0;
