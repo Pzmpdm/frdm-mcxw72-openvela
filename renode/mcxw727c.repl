@@ -246,8 +246,41 @@ portc: Memory.ArrayMemory @ { sysbus 0x40044000; sysbus 0x50044000 }
 portd: Memory.ArrayMemory @ { sysbus 0x40045000; sysbus 0x50045000 }
     size: 0x1000
 
-adc0: Memory.ArrayMemory @ { sysbus 0x40047000; sysbus 0x50047000 }
+// LPADC0 (0x4004_7000 / 0x5004_7000) - returns CAL_RDY=1 and produces a
+// deterministic ambient light sample (0x8000 = ~500 lux) in RESFIFO0 on SWTRIG.
+adc0: Python.PythonPeripheral @ {
+        sysbus 0x40047000;
+        sysbus 0x50047000
+    }
     size: 0x1000
+    initable: true
+    script: '''
+if request.IsInit:
+    regs = {
+        0x014: (1 << 10),   # STAT: CAL_RDY=1
+        0x300: 0x00000000,  # RESFIFO0
+    }
+    sample = 0x8000
+    fifo_valid = False
+elif request.IsWrite:
+    off = request.Offset
+    val = request.Value
+    regs[off] = val
+    if off == 0x034 and (val & 1):  # SWTRIG.SWT0
+        fifo_valid = True
+    elif off == 0x010 and (val & (1 << 3)):  # CTRL.CAL_REQ
+        regs[0x014] = regs.get(0x014, 0) | (1 << 10)
+elif request.IsRead:
+    off = request.Offset
+    if off == 0x300:  # RESFIFO0
+        if fifo_valid:
+            fifo_valid = False
+            request.Value = 0x80000000 | (sample & 0xFFFF)
+        else:
+            request.Value = 0
+    else:
+        request.Value = regs.get(off, 0)
+'''
 
 vref0: Memory.ArrayMemory @ { sysbus 0x4004A000; sysbus 0x5004A000 }
     size: 0x1000

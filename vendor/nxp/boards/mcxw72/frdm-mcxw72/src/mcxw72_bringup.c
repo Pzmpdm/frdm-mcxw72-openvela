@@ -27,6 +27,11 @@
 #  include "mcxw72_lpspi.h"
 #endif
 
+#ifdef CONFIG_MCXW72_LPI2C1
+#  include <nuttx/i2c/i2c_master.h>
+#  include "mcxw72_lpi2c.h"
+#endif
+
 #include "frdm_mcxw72.h"
 
 int frdm_mcxw72_bringup(void)
@@ -91,8 +96,6 @@ int frdm_mcxw72_bringup(void)
                 ret = nx_mount("/dev/mtd0", "/data", "littlefs", 0, NULL);
                 if (ret < 0)
                   {
-                    /* Format blank flash on first boot */
-
                     ret = nx_mount("/dev/mtd0", "/data", "littlefs", 0,
                                    "forceformat");
                   }
@@ -107,6 +110,41 @@ int frdm_mcxw72_bringup(void)
           }
       }
   }
+#endif
+
+#ifdef CONFIG_MCXW72_LPI2C1
+  {
+    struct i2c_master_s *i2c1 = mcxw72_i2cbus_initialize(1);
+    if (i2c1 == NULL)
+      {
+        serr("ERROR: Failed to initialize LPI2C1\n");
+      }
+    else
+      {
+#ifdef CONFIG_I2C_DRIVER
+        ret = i2c_register(i2c1, 1);
+        if (ret < 0)
+          {
+            serr("ERROR: i2c_register(1) failed: %d\n", ret);
+          }
+#endif
+#ifdef CONFIG_FRDM_MCXW72_FXLS8964AF
+        ret = fxls8964af_uorb_register(i2c1, 0);
+        if (ret < 0)
+          {
+            serr("ERROR: fxls8964af_uorb_register failed: %d\n", ret);
+          }
+#endif
+      }
+  }
+#endif
+
+#ifdef CONFIG_FRDM_MCXW72_ALS_PT19
+  ret = als_pt19_uorb_register(0);
+  if (ret < 0)
+    {
+      serr("ERROR: als_pt19_uorb_register failed: %d\n", ret);
+    }
 #endif
 
   return OK;
