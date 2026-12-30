@@ -15,6 +15,7 @@
 #include <string.h>
 #include <errno.h>
 #include <debug.h>
+#include <syslog.h>
 
 #include <net/if.h>
 #include <nuttx/arch.h>
@@ -378,6 +379,7 @@ static bool flexcan_reap_expired_rtr(struct mcxw72_can_s *priv)
       if (code == MB_CODE_RX_EMPTY &&
           (sclock_t)(now - priv->rtr_deadline[idx]) >= 0)
         {
+          bool mb_reclaimed = false;
           irqstate_t flags = up_irq_save();
           uint32_t cur_code = (getreg32(mb + 0u) & MB_CS_CODE_MASK) >>
                               MB_CS_CODE_SHIFT;
@@ -389,14 +391,16 @@ static bool flexcan_reap_expired_rtr(struct mcxw72_can_s *priv)
               putreg32(MB_CODE_TX_INACTIVE << MB_CS_CODE_SHIFT, mb + 0u);
               putreg32(1u << mbi, priv->base + FLEXCAN_IFLAG1_OFF);
               priv->rtr_pending_mask &= (uint8_t)~(1u << idx);
+              mb_reclaimed = true;
               reclaimed = true;
             }
           up_irq_restore(flags);
 
-          if (reclaimed)
+          if (mb_reclaimed)
             {
-              nwarn("WARNING: FlexCAN0 reclaimed timed-out RTR MB%lu\n",
-                    (unsigned long)mbi);
+              syslog(LOG_WARNING,
+                     "WARNING: FlexCAN0 reclaimed timed-out RTR MB%lu\n",
+                     (unsigned long)mbi);
             }
         }
     }
@@ -464,10 +468,11 @@ static int flexcan_transmit_frame(struct mcxw72_can_s *priv,
     {
       /* Upstream NuttX can_sendmsg() validates iov_len == CAN_MTU before
        * polling and does not propagate post-poll driver errors to write();
-       * reject malformed Classic CAN DLC here with error log + TX error stat. */
+       * reject malformed Classic CAN DLC here with syslog error + TX error stat. */
 
-      nerr("ERROR: FlexCAN0 invalid Classic CAN DLC %u (max %u)\n",
-           frame ? frame->can_dlc : 0xffu, CAN_MAX_DLEN);
+      syslog(LOG_ERR,
+             "ERROR: FlexCAN0 invalid Classic CAN DLC %u (max %u)\n",
+             frame ? frame->can_dlc : 0xffu, CAN_MAX_DLEN);
       NETDEV_TXERRORS(&priv->dev);
       return -EINVAL;
     }
@@ -854,19 +859,25 @@ static int flexcan_ifup(struct net_driver_s *dev)
   priv->bifup            = false;
   priv->pending_valid    = false;
   priv->rtr_pending_mask = 0u;
+  work_cancel(LPWORK, &priv->txwork);
   work_cancel(LPWORK, &priv->rtrwork);
+
+  /* Reject any stale DOWN-stage TX callbacks before enabling the controller
+   * and publishing bifup = true, closing any concurrent ifup escape window. */
+
+  flexcan_reject_down_tx(priv);
 
   ret = flexcan_hw_init(priv);
   if (ret < 0)
     {
-      nerr("ERROR: FlexCAN0 hw init failed: %d\n", ret);
+      syslog(LOG_ERR, "ERROR: FlexCAN0 hw init failed: %d\n", ret);
       return ret;
     }
 
   ret = flexcan_exit_freeze(priv->base);
   if (ret < 0)
     {
-      nerr("ERROR: FlexCAN0 exit freeze failed: %d\n", ret);
+      syslog(LOG_ERR, "ERROR: FlexCAN0 exit freeze failed: %d\n", ret);
       return ret;
     }
 
@@ -883,7 +894,7 @@ static int flexcan_ifdown(struct net_driver_s *dev)
   int ret;
 
   /* Pause interrupt delivery while attempting hardware freeze so a freeze
-   * timeout can roll back atomically to a fully operational UP state. */
+   * timeout can roll back cleanly to a fully operational UP state. */
 
   flags = up_irq_save();
   up_disable_irq(priv->irq);
@@ -894,12 +905,33 @@ static int flexcan_ifdown(struct net_driver_s *dev)
   if (ret < 0)
     {
       /* NuttX netdev_ifdown() retains IFF_UP when d_ifdown() returns an error.
-       * Restore hardware and driver state to operational UP so the interface
-       * stays consistent and immediately usable. */
+       * Attempt to exit freeze and verify controller recovery; only declare
+       * operational UP if exit-freeze succeeds. */
 
-      nerr("ERROR: FlexCAN0 enter freeze on ifdown failed: %d (rolling back)\n",
-           ret);
-      (void)flexcan_exit_freeze(priv->base);
+      int rb_ret;
+
+      syslog(LOG_ERR,
+             "ERROR: FlexCAN0 enter freeze on ifdown failed: %d (rolling back)\n",
+             ret);
+      rb_ret = flexcan_exit_freeze(priv->base);
+      if (rb_ret < 0)
+        {
+          syslog(LOG_ERR,
+                 "ERROR: FlexCAN0 ifdown rollback exit-freeze failed: %d "
+                 "(controller stuck; keeping IRQs masked)\n",
+                 rb_ret);
+          flags = up_irq_save();
+          priv->bifup            = false;
+          priv->pending_valid    = false;
+          priv->rtr_pending_mask = 0u;
+          putreg32(0u, priv->base + FLEXCAN_IMASK1_OFF);
+          work_cancel(LPWORK, &priv->irqwork);
+          work_cancel(LPWORK, &priv->txwork);
+          work_cancel(LPWORK, &priv->rtrwork);
+          up_irq_restore(flags);
+          flexcan_reject_down_tx(priv);
+          return ret;
+        }
 
       flags = up_irq_save();
       putreg32(FLEXCAN_RX_IFLAG_MASK | FLEXCAN_TX_IFLAG_MASK,
@@ -928,6 +960,21 @@ static int flexcan_ifdown(struct net_driver_s *dev)
 static int flexcan_txavail(struct net_driver_s *dev)
 {
   struct mcxw72_can_s *priv = (struct mcxw72_can_s *)dev->d_private;
+
+  /* Reject DOWN-stage submissions synchronously under the caller's network
+   * lock so a concurrent ifup can never transmit a DOWN-stage frame. */
+
+  if (!priv->bifup)
+    {
+      net_lock();
+      if (!priv->bifup)
+        {
+          flexcan_reject_down_tx(priv);
+          net_unlock();
+          return OK;
+        }
+      net_unlock();
+    }
 
   if (work_available(&priv->txwork))
     {

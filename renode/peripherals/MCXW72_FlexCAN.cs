@@ -29,6 +29,7 @@ namespace Antmicro.Renode.Peripherals.CAN
         public long Size => 0x1000;
         public bool TxHold { get; set; }
         public bool FailFreezeAck { get; set; }
+        public bool FailFreezeExit { get; set; }
         public event Action<CANMessageFrame> FrameSent;
 
         public void FlushPendingTx()
@@ -47,6 +48,23 @@ namespace Antmicro.Renode.Peripherals.CAN
 
         public int PendingTxCount => pendingTx.Count;
 
+        public int ActiveRtrMailboxCount
+        {
+            get
+            {
+                int count = 0;
+                for (int i = 8; i < 16; i++)
+                {
+                    uint code = (mbRam[i * 4] >> 24) & 0xFu;
+                    if (code == MbCodeRxEmpty)
+                    {
+                        count++;
+                    }
+                }
+                return count;
+            }
+        }
+
         public void Reset()
         {
             mcr = McrMdis | McrFrz | McrHalt | McrNotRdy | McrSupv | McrLpmAck | 0x0Fu;
@@ -63,6 +81,7 @@ namespace Antmicro.Renode.Peripherals.CAN
             timerCounter = 0;
             TxHold = false;
             FailFreezeAck = false;
+            FailFreezeExit = false;
             pendingTx.Clear();
             Array.Clear(mbRam, 0, mbRam.Length);
             for (int i = 0; i < rximr.Length; i++)
@@ -349,6 +368,10 @@ namespace Antmicro.Renode.Peripherals.CAN
             {
                 next |= McrFrzAck | McrNotRdy;
                 pendingTx.Clear();
+            }
+            if (!freeze && FailFreezeExit)
+            {
+                next |= McrFrzAck | McrNotRdy;
             }
 
             mcr = next;
