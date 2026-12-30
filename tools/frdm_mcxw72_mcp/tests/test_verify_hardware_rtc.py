@@ -48,12 +48,33 @@ class TestRtcPreflightAndRestoration(unittest.TestCase):
         self.assertIsNone(hw.parse_rtc_get_snapshot("rtc0 epoch=123 set=1"))
         self.assertIsNone(hw.parse_rtc_get_snapshot("rtc0 epoch=123 1970-01-01 00:02:03 set=2"))
         self.assertIsNone(hw.parse_rtc_get_snapshot(""))
+        # Mixed valid + malformed/ambiguous candidate lines MUST be rejected (R3-M01)
+        self.assertIsNone(hw.parse_rtc_get_snapshot(
+            "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
+            "rtc0 epoch=0 1970-01-01 00:00:00 set=2\n"
+        ))
+        self.assertIsNone(hw.parse_rtc_get_snapshot(
+            "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
+            "rtc0 epoch=123x 1970-01-01 00:02:03 set=1\n"
+        ))
+        self.assertIsNone(hw.parse_rtc_get_snapshot(
+            "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
+            "p5ctl rtc get ERROR: errno=110\n"
+        ))
 
     def test_refuses_missing_cold_malformed_and_inconsistent_snapshots(self) -> None:
         cases = [
             ("missing", None, (1002, 1)),
             ("cold", (0, 0), (0, 0)),
             ("malformed_snap1", hw.parse_rtc_get_snapshot("rtc0 epoch=123x 2026-01-01 00:00:00 set=1"), (125, 1)),
+            ("mixed_valid_and_bad_set", (1000, 1), hw.parse_rtc_get_snapshot(
+                "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
+                "rtc0 epoch=0 1970-01-01 00:00:00 set=2\n"
+            )),
+            ("mixed_valid_and_bad_epoch", (1000, 1), hw.parse_rtc_get_snapshot(
+                "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
+                "rtc0 epoch=123x 1970-01-01 00:02:03 set=1\n"
+            )),
             ("valid_then_cold", (1000, 1), (0, 0)),
             ("non_monotonic", (1000, 1), (1000, 1)),
             ("near_int32_max", (2147483644, 1), (2147483645, 1)),

@@ -40,21 +40,30 @@ RTC_INT32_MAX = 0x7FFFFFFF
 RTC_RESTORE_HEADROOM_S = 300
 RTC_MAX_RESTORABLE_EPOCH = RTC_INT32_MAX - RTC_RESTORE_HEADROOM_S
 
+_RTC_CANDIDATE_RE = re.compile(r"\b(?:rtc0|epoch\s*=|p5ctl\s+rtc\s+get\s+ERROR)\b", re.IGNORECASE)
 _RTC_SNAPSHOT_RE = re.compile(
-    r"(?m)^\s*rtc0 epoch=(\d+) (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) set=([01])\s*$"
+    r"^\s*rtc0 epoch=(\d+) (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) set=([01])\s*$"
 )
 
 
 def parse_rtc_get_snapshot(text: str) -> tuple[int, int] | None:
     """Strictly parse a single complete `p5ctl rtc get` line.
 
-    Rejects malformed tokens (e.g. `epoch=123x`), missing date/time fields,
-    non-binary `set` values, or ambiguous multi-line responses.
+    First counts ALL candidate RTC response lines (any line mentioning `rtc0`,
+    `epoch=`, or a `p5ctl rtc get ERROR`) and rejects ambiguous/mixed responses
+    unless there is EXACTLY ONE candidate line, then strictly validates that
+    sole candidate against the complete snapshot grammar.
     """
-    matches = _RTC_SNAPSHOT_RE.findall(text or "")
-    if len(matches) != 1:
+    candidates = [
+        line for line in (text or "").splitlines()
+        if _RTC_CANDIDATE_RE.search(line)
+    ]
+    if len(candidates) != 1:
         return None
-    ep_str, _date_s, _time_s, set_str = matches[0]
+    m = _RTC_SNAPSHOT_RE.match(candidates[0])
+    if not m:
+        return None
+    ep_str, _date_s, _time_s, set_str = m.groups()
     ep = int(ep_str)
     set_flag = int(set_str)
     if ep < 0 or ep > 0xFFFFFFFF:
