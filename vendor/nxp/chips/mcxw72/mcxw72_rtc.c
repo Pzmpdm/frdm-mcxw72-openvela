@@ -316,8 +316,22 @@ static int mcxw72_rtc_program_alarm_locked(struct mcxw72_rtc_dev_s *priv,
    */
 
   ret = mcxw72_rtc_read_tsr(priv->base, &now_after);
+  if (ret < 0)
+    {
+      /* R2-M03: Never leave an alarm armed when post-TAR TSR stability cannot
+       * be confirmed; disarm hardware/callback state and propagate error.
+       */
+
+      modifyreg32(priv->base + RTC_IER_OFF, RTC_IER_TAIE, 0u);
+      putreg32(0u, priv->base + RTC_TAR_OFF);
+      priv->alarm_active = false;
+      priv->alarm_cb     = NULL;
+      priv->alarm_priv   = NULL;
+      return ret;
+    }
+
   sr = getreg32(priv->base + RTC_SR_OFF);
-  if (ret == OK && now_after >= target_secs && (sr & RTC_SR_TAF) == 0u)
+  if (now_after >= target_secs && (sr & RTC_SR_TAF) == 0u)
     {
       modifyreg32(priv->base + RTC_IER_OFF, RTC_IER_TAIE, 0u);
       putreg32(0u, priv->base + RTC_TAR_OFF);

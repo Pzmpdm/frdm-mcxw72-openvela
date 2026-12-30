@@ -16,10 +16,10 @@ Implemented cleanly out-of-tree under `vendor/nxp/` using openvela's `CONFIG_ARC
 | **Phase 2B** | `LPI2C1` 100 kHz (`/dev/i2c1`) + `FXLS8964AF` (`/dev/uorb/sensor_accel0`), calibrated `LPADC0` + `VREF0` `ALS-PT19` (`/dev/uorb/sensor_light0`) (`sensor`) | *(incl. above)* | Verified | ✅ Done |
 | **Phase 3** | `FlexCAN0` Classic CAN 2.0A/B SocketCAN (`can0`, 500 kbps, Std/Ext/RTR + 500 ms RTR reclamation + TX backpressure + atomic `ifdown` rollback) + `LPTMR0` 32.768 kHz (`/dev/timer0`) | `24/24` | Verified | ✅ Done |
 | **Phase 4** | **4A.1** FlexCAN0 forced-DOWN carrier notify + 4-rate bitrate ioctl (`canctl`), **4B.1** `TPM0` 3-ch RGB PWM (`/dev/pwm0`, exclusive D13 vs D14 `pwmctl`), **4A.2** ISO CAN-FD 64 B + BRS (`canfd` config, `7 x 72B` MBs), **4B.2** `WDOG0` hardware watchdog (`/dev/watchdog0`, `wdogctl`) | `29/29` (`20` + `9`) | Verified | ✅ Done |
-| **Phase 5** | Remaining CM33_0-safe board peripherals: `RTC` 32.768 kHz (`/dev/rtc0`, IRQ 32 alarm + VBAT reset retention), `LPUART0` (`/dev/ttyS1`, `PTA16/17 ALT6`, POSIX `termios`), `LPIT0` 48 MHz (`/dev/timer1`, IRQ 36), `CRC0` hardware CRC-32/CRC-16 engine (`p5ctl`) | `9/9` (×3) | `18/18`* | ✅ Done |
-| **Total** | **All CM33_0-safe FRDM-MCXW72 board peripherals (4 configs: `nsh`, `sensor`, `full`, `canfd`)** | **`83/83`** | **`18/18` + `canfd`** | ✅ Complete |
+| **Phase 5** | Remaining CM33_0-safe board peripherals: `RTC` 32.768 kHz (`/dev/rtc0`, IRQ 32 alarm + VBAT reset retention), `LPUART0` (`/dev/ttyS1`, `PTA16/17 ALT6`, POSIX `termios`), `LPIT0` 48 MHz (`/dev/timer1`, IRQ 36), `CRC0` hardware CRC-32/CRC-16 engine (`p5ctl`) | `10/10` (×3) | `18/18`* | ✅ Done |
+| **Total** | **All CM33_0-safe FRDM-MCXW72 board peripherals (4 configs: `nsh`, `sensor`, `full`, `canfd`)** | **`84/84`** | **`18/18` + `canfd`** | ✅ Complete |
 
-> \* Physical FRDM-MCXW72 verification (`18/18 PASS` + `canfd` silicon qualification + real-silicon RTC retention across `SYSRESETREQ` & reflashing, see [docs/HARDWARE_VERIFICATION.md](docs/HARDWARE_VERIFICATION.md)) covers every adapted CM33_0 peripheral non-destructively (never formatting `/dev/mtd0`, preserving retained RTC state/alarms by default, and never touching NBU `0x48800000`). External-bus CAN/CAN-FD peer exchange requires a second physical CAN node on **`J21`** (`CANH`/`CANL`) and is verified deterministically with external Renode peers (`83/83 PASS` across all 6 suites).
+> \* Physical FRDM-MCXW72 verification (`18/18 PASS` + `canfd` silicon qualification + real-silicon RTC retention across `SYSRESETREQ` & reflashing, see [docs/HARDWARE_VERIFICATION.md](docs/HARDWARE_VERIFICATION.md)) covers every adapted CM33_0 peripheral non-destructively (never formatting `/dev/mtd0`, preserving retained RTC state/alarms by default, and never touching NBU `0x48800000`). External-bus CAN/CAN-FD peer exchange requires a second physical CAN node on **`J21`** (`CANH`/`CANL`) and is verified deterministically with external Renode peers (`84/84 PASS` across all 6 suites).
 
 ## Quick Start
 
@@ -33,7 +33,7 @@ Implemented cleanly out-of-tree under `vendor/nxp/` using openvela's `CONFIG_ARC
 ./scripts/build_mcxw72.sh full build
 ./scripts/build_mcxw72.sh canfd build
 
-# 3. Verify end-to-end in Renode (no hardware required; 83/83 checks across all 6 suites)
+# 3. Verify end-to-end in Renode (no hardware required; 84/84 checks across all 6 suites)
 for ph in 1 2 3 4 4_canfd 5; do
   HOME=/tmp/renode_home CFFIXED_USER_HOME=/tmp/renode_home python3 "renode/verify_openvela_phase${ph}.py"
 done
@@ -72,7 +72,7 @@ Real-silicon debugging lessons and verification workflows are packaged directly 
 
 - `vendor/nxp/chips/mcxw72/` — MCXW727C chip port (ROM vectors, clocks, IRQ, SysTick, `LPUART0/1`, `RGPIO`, `LPSPI1`, `LPI2C1`, `LPADC0`, `FlexCAN0` Classic + CAN-FD, `LPTMR0`, `LPIT0`, `TPM0`, `WDOG0`, `RTC`, `CRC0`).
 - `vendor/nxp/boards/mcxw72/frdm-mcxw72/` — FRDM-MCXW72 board configs (`nsh`, `sensor`, `full`, `canfd`), linker script, bring-up, uORB sensor lower-halfs, and out-of-tree NSH utilities (`canctl`, `pwmctl`, `wdogctl`, `p5ctl`).
-- `renode/` — Deterministic Renode platform description (`NXP_RGPIO`, `NXP_LPTMR`, `NXP_LPSPI`, `MCXW72_FlexCAN`, `NXP_TPM`, `NXP_WDOG32`, `NXP_RTC`, `NXP_CRC`, `FXLS8964AF`, `CANEchoPeer`, `UARTEchoPeer`) and 6 automated regression suites (`83/83` checks).
+- `renode/` — Deterministic Renode platform description (`NXP_RGPIO`, `NXP_LPTMR`, `NXP_LPSPI`, `MCXW72_FlexCAN`, `NXP_TPM`, `NXP_WDOG32`, `NXP_RTC`, `NXP_CRC`, `FXLS8964AF`, `CANEchoPeer`, `UARTEchoPeer`) and 6 automated regression suites (`84/84` checks).
 - `scripts/` — Bootstrap, CMake/Ninja build wrapper, NBU-safe `blhost` flash script, and non-destructive 18-check real-hardware verifier.
 - `tools/frdm_mcxw72_mcp/` — Zero-dependency MCP server + host unit tests.
 - `.agents/skills/frdm-mcxw72-openvela/` — Board & silicon debugging skill for coding agents.

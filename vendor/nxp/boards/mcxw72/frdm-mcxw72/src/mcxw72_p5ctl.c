@@ -452,17 +452,20 @@ static bool termios_is_raw_8n1(const struct termios *tio, speed_t exp_baud)
       return false;
     }
 
-  if ((tio->c_lflag & (ICANON | ECHO | ISIG)) != 0u)
-    {
-      return false;
-    }
+  /* Verify every flag cleared by NuttX cfmakeraw() (R2-m01) */
 
-  if ((tio->c_iflag & (ICRNL | IXON)) != 0u)
+  if ((tio->c_iflag & (IGNBRK | BRKINT | PARMRK | ISTRIP |
+                       INLCR | IGNCR | ICRNL | IXON)) != 0u)
     {
       return false;
     }
 
   if ((tio->c_oflag & OPOST) != 0u)
+    {
+      return false;
+    }
+
+  if ((tio->c_lflag & (ECHO | ECHONL | ICANON | ISIG | IEXTEN)) != 0u)
     {
       return false;
     }
@@ -538,6 +541,22 @@ static int cmd_uart1(const char *mode)
   else
     {
       printf("p5ctl uart1 OK: baud=2600000 rejected EINVAL (hw unchanged)\n");
+    }
+
+  /* Strict 2.5% boundary counterexample (R2-M02): 2,601,623 bps has +2.5001% error */
+
+  tio_bad = tio;
+  cfmakeraw(&tio_bad);
+  cfsetspeed(&tio_bad, 2601623);
+  if (tcsetattr(fd, TCSANOW, &tio_bad) == 0 || errno != EINVAL ||
+      mcxw72_lpuart0_get_baud_reg() != baud_orig)
+    {
+      printf("p5ctl uart1 FAIL: baud=2601623 not rejected cleanly\n");
+      failed++;
+    }
+  else
+    {
+      printf("p5ctl uart1 OK: baud=2601623 rejected EINVAL (hw unchanged)\n");
     }
 
   tio_bad = tio;

@@ -43,6 +43,9 @@ namespace Antmicro.Renode.Peripherals.Timers
             taf = false;
             tce = false;
             ForceBoundaryAdvanceOnNextTar = false;
+            ForceUnstableTsrAfterNextTar = false;
+            unstableTsrReadsLeft = 0;
+            unstableTsrCounter = 0u;
 
             DefineRegisters();
         }
@@ -59,6 +62,12 @@ namespace Antmicro.Renode.Peripherals.Timers
         // as TAR latches (leaving TAF=0), reproducing an async 32.768 kHz tick
         // crossing right before TAR write completes.
         public bool ForceBoundaryAdvanceOnNextTar { get; set; }
+
+        // Deterministic fault-injection hook for R2-M03 post-TAR unstable TSR
+        // testing: when true, the next non-zero TAR write causes the subsequent
+        // 40 TSR reads to return distinct values so double-read stability fails
+        // with -ETIMEDOUT and the driver must disarm TAIE/TAR.
+        public bool ForceUnstableTsrAfterNextTar { get; set; }
 
         public override void Reset()
         {
@@ -121,7 +130,16 @@ namespace Antmicro.Renode.Peripherals.Timers
         {
             Registers.TSR.Define(this)
                 .WithValueField(0, 32, name: "TSR",
-                    valueProviderCallback: _ => tsr,
+                    valueProviderCallback: _ =>
+                    {
+                        if (unstableTsrReadsLeft > 0)
+                        {
+                            unstableTsrReadsLeft--;
+                            unstableTsrCounter++;
+                            return tsr + unstableTsrCounter;
+                        }
+                        return tsr;
+                    },
                     writeCallback: (_, val) =>
                     {
                         if (!tce)
@@ -158,6 +176,12 @@ namespace Antmicro.Renode.Peripherals.Timers
                             {
                                 tsr = tar;
                             }
+                        }
+                        if (ForceUnstableTsrAfterNextTar && tar != 0u && tce)
+                        {
+                            ForceUnstableTsrAfterNextTar = false;
+                            unstableTsrReadsLeft = 40;
+                            unstableTsrCounter = 0u;
                         }
                         UpdateInterrupts();
                     });
@@ -224,6 +248,8 @@ namespace Antmicro.Renode.Peripherals.Timers
         private bool tof;
         private bool taf;
         private bool tce;
+        private int unstableTsrReadsLeft;
+        private uint unstableTsrCounter;
 
         private enum Registers
         {

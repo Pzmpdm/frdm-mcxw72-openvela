@@ -16,10 +16,10 @@
 | **Phase 2B** | `LPI2C1` 100 kHz（`/dev/i2c1`）+ `FXLS8964AF`（`/dev/uorb/sensor_accel0`）、校准版 `LPADC0` + `VREF0` `ALS-PT19`（`/dev/uorb/sensor_light0`）（`sensor`） | *（含于上行）* | 已验证 | ✅ 完成 |
 | **Phase 3** | `FlexCAN0` 经典 CAN 2.0A/B SocketCAN（`can0`，500 kbps，标准/扩展/RTR 帧 + 500 ms RTR 超时回收 + TX 背压 + `ifdown` 原子回滚）+ `LPTMR0` 32.768 kHz（`/dev/timer0`） | `24/24` | 已验证 | ✅ 完成 |
 | **Phase 4** | **4A.1** FlexCAN0 强制 DOWN 载波通知与 4 档波特率 ioctl（`canctl`）、**4B.1** `TPM0` 三路 RGB PWM（`/dev/pwm0`，D13 独占/D14 隔离，`pwmctl`）、**4A.2** ISO CAN-FD 64B + BRS（`canfd` 配置，`7 x 72B` MB）、**4B.2** `WDOG0` 硬件看门狗（`/dev/watchdog0`，`wdogctl`） | `29/29`（`20` + `9`） | 已验证 | ✅ 完成 |
-| **Phase 5** | 其余全部 CM33_0 安全外设：`RTC` 32.768 kHz（`/dev/rtc0`，IRQ 32 闹钟与 VBAT 跨复位保持）、`LPUART0`（`/dev/ttyS1`，`PTA16/17 ALT6`，POSIX `termios`）、`LPIT0` 48 MHz（`/dev/timer1`，IRQ 36）、`CRC0` 硬件 CRC-32/CRC-16 引擎（`p5ctl`） | `9/9`（×3） | `18/18`* | ✅ 完成 |
-| **总计** | **全部 CM33_0 安全板级外设（4 套配置：`nsh`、`sensor`、`full`、`canfd`）** | **`83/83`** | **`18/18` + `canfd`** | ✅ 全部完成 |
+| **Phase 5** | 其余全部 CM33_0 安全外设：`RTC` 32.768 kHz（`/dev/rtc0`，IRQ 32 闹钟与 VBAT 跨复位保持）、`LPUART0`（`/dev/ttyS1`，`PTA16/17 ALT6`，POSIX `termios`）、`LPIT0` 48 MHz（`/dev/timer1`，IRQ 36）、`CRC0` 硬件 CRC-32/CRC-16 引擎（`p5ctl`） | `10/10`（×3） | `18/18`* | ✅ 完成 |
+| **总计** | **全部 CM33_0 安全板级外设（4 套配置：`nsh`、`sensor`、`full`、`canfd`）** | **`84/84`** | **`18/18` + `canfd`** | ✅ 全部完成 |
 
-> \* 物理 FRDM-MCXW72 实机验证（`18/18 PASS` + `canfd` 实机验证 + 跨 `SYSRESETREQ` 与重刷的 RTC 真机保持，详见 [docs/HARDWARE_VERIFICATION.md](docs/HARDWARE_VERIFICATION.md)）以完全无损方式覆盖全部已适配 CM33_0 外设（绝不格式化 `/dev/mtd0`，默认保留 RTC 时间与闹钟，绝不触碰 NBU `0x48800000`）。物理外部 CAN/CAN-FD 总线双向帧交互需在 **`J21`**（`CANH`/`CANL`）接入外部 CAN 节点，当前已在 Renode 6 套确定性套件中通过外部对端完成全量验证（**`83/83 PASS`**）。
+> \* 物理 FRDM-MCXW72 实机验证（`18/18 PASS` + `canfd` 实机验证 + 跨 `SYSRESETREQ` 与重刷的 RTC 真机保持，详见 [docs/HARDWARE_VERIFICATION.md](docs/HARDWARE_VERIFICATION.md)）以完全无损方式覆盖全部已适配 CM33_0 外设（绝不格式化 `/dev/mtd0`，默认保留 RTC 时间与闹钟，绝不触碰 NBU `0x48800000`）。物理外部 CAN/CAN-FD 总线双向帧交互需在 **`J21`**（`CANH`/`CANL`）接入外部 CAN 节点，当前已在 Renode 6 套确定性套件中通过外部对端完成全量验证（**`84/84 PASS`**）。
 
 ## 快速开始
 
@@ -33,7 +33,7 @@
 ./scripts/build_mcxw72.sh full build
 ./scripts/build_mcxw72.sh canfd build
 
-# 3. 无硬件在 Renode 中运行全部 6 套端到端自动化验证（83/83 项）
+# 3. 无硬件在 Renode 中运行全部 6 套端到端自动化验证（84/84 项）
 for ph in 1 2 3 4 4_canfd 5; do
   HOME=/tmp/renode_home CFFIXED_USER_HOME=/tmp/renode_home python3 "renode/verify_openvela_phase${ph}.py"
 done
@@ -72,7 +72,7 @@ done
 
 - `vendor/nxp/chips/mcxw72/` — MCXW727C 芯片级驱动（ROM 向量表、时钟、中断、SysTick、`LPUART0/1`、`RGPIO`、`LPSPI1`、`LPI2C1`、`LPADC0`、`FlexCAN0` 经典/CAN-FD、`LPTMR0`、`LPIT0`、`TPM0`、`WDOG0`、`RTC`、`CRC0`）。
 - `vendor/nxp/boards/mcxw72/frdm-mcxw72/` — FRDM-MCXW72 板级配置（`nsh`、`sensor`、`full`、`canfd`）、链接脚本、启动初始化、uORB 传感器驱动及树外 NSH 工具（`canctl`、`pwmctl`、`wdogctl`、`p5ctl`）。
-- `renode/` — 确定性 Renode 平台模型（`NXP_RGPIO`、`NXP_LPTMR`、`NXP_LPSPI`、`MCXW72_FlexCAN`、`NXP_TPM`、`NXP_WDOG32`、`NXP_RTC`、`NXP_CRC`、`FXLS8964AF`、`CANEchoPeer`、`UARTEchoPeer`）与 6 套自动化回归脚本（`83/83` 项）。
+- `renode/` — 确定性 Renode 平台模型（`NXP_RGPIO`、`NXP_LPTMR`、`NXP_LPSPI`、`MCXW72_FlexCAN`、`NXP_TPM`、`NXP_WDOG32`、`NXP_RTC`、`NXP_CRC`、`FXLS8964AF`、`CANEchoPeer`、`UARTEchoPeer`）与 6 套自动化回归脚本（`84/84` 项）。
 - `scripts/` — 环境引导、CMake/Ninja 构建包装、保护 NBU 的 `blhost` 烧录脚本及 18 项无损实机验证脚本。
 - `tools/frdm_mcxw72_mcp/` — 零依赖 MCP 服务器与主机单元测试。
 - `.agents/skills/frdm-mcxw72-openvela/` — 面向 AI 编程助手的板级与实机排错 Skill。

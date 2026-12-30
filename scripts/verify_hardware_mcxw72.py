@@ -79,7 +79,8 @@ def check_single_timer_output(out: str) -> tuple[bool, int]:
     all_active = all(int(r[0], 16) == 3 for r in rows)
     mid_seen = any(0 < int(r[2]) < int(r[1]) for r in rows)
     monotonic = all(sigs[i] <= sigs[i + 1] for i in range(len(sigs) - 1))
-    ok = all_active and mid_seen and monotonic and (sigs[0] <= 1) and (sigs[-1] >= 3)
+    full_seq = (sigs[0] == 0) and ({0, 1, 2, 3}.issubset(set(sigs)))
+    ok = all_active and mid_seen and monotonic and full_seq
     return ok, sigs[-1]
 
 
@@ -110,6 +111,9 @@ def main() -> int:
     out_rtc_alarm = ""
     out_rtc_after = ""
     out_rtc_restore = ""
+    out_rtc_restore_rb = ""
+    rtc_write_preflight_ok = True
+    rtc_restored_target = 0
 
     with serial.Serial(args.port, args.baud, timeout=0.2) as ser:
         # Wake prompt cleanly
@@ -165,20 +169,31 @@ def main() -> int:
         # Non-destructive RTC monotonic check (preserves retained VBAT time & active alarms)
         out_rtc_t1 = run("p5ctl rtc get", 0.5)
         t_rtc_start = time.monotonic()
-        m_orig = re.search(r"rtc0 epoch=(\d+)", out_rtc_t1)
-        orig_epoch = int(m_orig.group(1)) if m_orig else 0
+        m_orig = re.search(r"rtc0 epoch=(\d+).*set=(\d+)", out_rtc_t1)
+        orig_epoch = int(m_orig.group(1)) if m_orig else -1
+        orig_set = int(m_orig.group(2)) if m_orig else -1
         time.sleep(1.3)
         out_rtc_t2 = run("p5ctl rtc get", 0.5)
 
         if args.test_rtc_write:
-            try:
-                out_rtc_set = run("p5ctl rtc set 1767225600", 0.5)
-                out_rtc_alarm = run("p5ctl rtc alarm 2", 3.5)
-                out_rtc_after = run("p5ctl rtc get", 0.5)
-            finally:
-                if orig_epoch > 0:
-                    restored = orig_epoch + max(1, int(round(time.monotonic() - t_rtc_start)))
-                    out_rtc_restore = run(f"p5ctl rtc set {restored}", 0.5)
+            # R2-M01: Refuse destructive RTC testing unless we have a valid,
+            # restorable initialized snapshot (set==1 and epoch>0). Cold set==0
+            # state cannot be restored via RTC_SET_TIME without CR.SWR.
+            if orig_set != 1 or orig_epoch <= 0:
+                rtc_write_preflight_ok = False
+                transcript.append(
+                    f"### RTC WRITE ABORTED: unrestorable pre-test snapshot "
+                    f"(orig_epoch={orig_epoch}, orig_set={orig_set}); zero mutation issued\n"
+                )
+            else:
+                try:
+                    out_rtc_set = run("p5ctl rtc set 1767225600", 0.5)
+                    out_rtc_alarm = run("p5ctl rtc alarm 2", 3.5)
+                    out_rtc_after = run("p5ctl rtc get", 0.5)
+                finally:
+                    rtc_restored_target = orig_epoch + max(1, int(round(time.monotonic() - t_rtc_start)))
+                    out_rtc_restore = run(f"p5ctl rtc set {rtc_restored_target}", 0.5)
+                    out_rtc_restore_rb = run("p5ctl rtc get", 0.5)
 
         out_free = run("free", 0.6)
         time.sleep(1.0)
@@ -223,7 +238,16 @@ def main() -> int:
     rtc_ok = ((r_set1 == 1 and r_set2 == 1 and r_ep2 >= r_ep1 + 1) or
               (r_set1 == 0 and r_set2 == 0 and r_ep1 == 0 and r_ep2 == 0))
     if args.test_rtc_write:
+        m_rb = re.search(r"rtc0 epoch=(\d+).*set=(\d+)", out_rtc_restore_rb)
+        rb_ep = int(m_rb.group(1)) if m_rb else -1
+        rb_set = int(m_rb.group(2)) if m_rb else -1
+        restore_verified = (
+            (f"p5ctl rtc set OK epoch={rtc_restored_target}" in out_rtc_restore) and
+            (rb_set == 1) and
+            (rtc_restored_target <= rb_ep <= rtc_restored_target + 5)
+        )
         rtc_ok = (
+            rtc_write_preflight_ok and
             rtc_ok and
             ("p5ctl rtc set OK epoch=1767225600" in out_rtc_set) and
             ("reltime=0 rejected EINVAL" in out_rtc_alarm) and
@@ -231,7 +255,7 @@ def main() -> int:
             ("fired=1" in out_rtc_alarm) and
             ("p5ctl rtc alarm SUMMARY: failed=0" in out_rtc_alarm) and
             bool(re.search(r"rtc0 epoch=176722560[2-9]", out_rtc_after)) and
-            ("p5ctl rtc set OK epoch=" in out_rtc_restore)
+            restore_verified
         )
 
     m_free = re.search(r"\b(\d+)\s+(\d+)\s+(\d+)\s+\d+\s+\d+\s+\d+\s+\d+\s+Umem", out_free)
@@ -300,6 +324,7 @@ def main() -> int:
          ("p5ctl crc SUMMARY: failed=0" in out_p5_crc)),
         ("LPUART0 Phase 5 /dev/ttyS1 (neg controls + genuine 921600<->115200 HW BAUD + 47B hardware loopback)",
          ("baud=2600000 rejected EINVAL (hw unchanged)" in out_p5_uart1) and
+         ("baud=2601623 rejected EINVAL (hw unchanged)" in out_p5_uart1) and
          ("PARENB rejected EINVAL (hw unchanged)" in out_p5_uart1) and
          ("CS7 rejected EINVAL (hw unchanged)" in out_p5_uart1) and
          ("termios 921600 raw reconfigured hw_baud=0x19000004" in out_p5_uart1) and

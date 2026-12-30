@@ -16,10 +16,10 @@ openvela の `CONFIG_ARCH_CHIP_CUSTOM` + `CONFIG_ARCH_BOARD_CUSTOM` により `v
 | **Phase 2B** | `LPI2C1` 100 kHz（`/dev/i2c1`）+ `FXLS8964AF`（`/dev/uorb/sensor_accel0`）、校正済 `LPADC0` + `VREF0` `ALS-PT19`（`/dev/uorb/sensor_light0`）（`sensor`） | *（上記に含む）* | 検証済 | ✅ 完了 |
 | **Phase 3** | `FlexCAN0` Classic CAN 2.0A/B SocketCAN（`can0`、500 kbps、標準/拡張/RTR + 500 ms RTR 自動回収 + TX バックプレッシャ + `ifdown` 原子ロールバック）+ `LPTMR0` 32.768 kHz（`/dev/timer0`） | `24/24` | 検証済 | ✅ 完了 |
 | **Phase 4** | **4A.1** FlexCAN0 強制 DOWN キャリア通知 & 4 段階ビットレート ioctl（`canctl`）、**4B.1** `TPM0` RGB PWM（`/dev/pwm0`、D13 排他/D14 分離、`pwmctl`）、**4A.2** ISO CAN-FD 64B + BRS（`canfd` 構成、`7 x 72B` MB）、**4B.2** `WDOG0` ウォッチドッグ（`/dev/watchdog0`、`wdogctl`） | `29/29`（`20` + `9`） | 検証済 | ✅ 完了 |
-| **Phase 5** | 残りの CM33_0 安全周辺機能：`RTC` 32.768 kHz（`/dev/rtc0`、IRQ 32 アラーム & VBAT リセット保持）、`LPUART0`（`/dev/ttyS1`、`PTA16/17 ALT6`、`termios`）、`LPIT0` 48 MHz（`/dev/timer1`、IRQ 36）、`CRC0` ハードウェア CRC-32/16 エンジン（`p5ctl`） | `9/9`（×3） | `18/18`* | ✅ 完了 |
-| **合計** | **全 CM33_0 安全ボード周辺機能（4 構成：`nsh`, `sensor`, `full`, `canfd`）** | **`83/83`** | **`18/18` + `canfd`** | ✅ 全完了 |
+| **Phase 5** | 残りの CM33_0 安全周辺機能：`RTC` 32.768 kHz（`/dev/rtc0`、IRQ 32 アラーム & VBAT リセット保持）、`LPUART0`（`/dev/ttyS1`、`PTA16/17 ALT6`、`termios`）、`LPIT0` 48 MHz（`/dev/timer1`、IRQ 36）、`CRC0` ハードウェア CRC-32/16 エンジン（`p5ctl`） | `10/10`（×3） | `18/18`* | ✅ 完了 |
+| **合計** | **全 CM33_0 安全ボード周辺機能（4 構成：`nsh`, `sensor`, `full`, `canfd`）** | **`84/84`** | **`18/18` + `canfd`** | ✅ 全完了 |
 
-> \* 実機検証（`18/18 PASS` + `canfd` 実機検証 + `SYSRESETREQ`/再書込跨ぎ RTC 保持、詳細は [docs/HARDWARE_VERIFICATION.md](docs/HARDWARE_VERIFICATION.md)）では `/dev/mtd0` を初期化せず、標準では RTC 時刻・アラームも上書きせず、NBU（`0x48800000`）にも一切触れずに全 CM33_0 周辺機能を確認済みです。物理外部 CAN/CAN-FD バス送受信には **`J21`**（`CANH`/`CANL`）への外部ノード接続が必要であり、Renode の外部ピア検証 6 スイート（**`83/83 PASS`**）で決定的に検証しています。
+> \* 実機検証（`18/18 PASS` + `canfd` 実機検証 + `SYSRESETREQ`/再書込跨ぎ RTC 保持、詳細は [docs/HARDWARE_VERIFICATION.md](docs/HARDWARE_VERIFICATION.md)）では `/dev/mtd0` を初期化せず、標準では RTC 時刻・アラームも上書きせず、NBU（`0x48800000`）にも一切触れずに全 CM33_0 周辺機能を確認済みです。物理外部 CAN/CAN-FD バス送受信には **`J21`**（`CANH`/`CANL`）への外部ノード接続が必要であり、Renode の外部ピア検証 6 スイート（**`84/84 PASS`**）で決定的に検証しています。
 
 ## クイックスタート
 
@@ -33,7 +33,7 @@ openvela の `CONFIG_ARCH_CHIP_CUSTOM` + `CONFIG_ARCH_BOARD_CUSTOM` により `v
 ./scripts/build_mcxw72.sh full build
 ./scripts/build_mcxw72.sh canfd build
 
-# 3. Renode による実機不要エンドツーエンド検証 (全 6 スイート・83 項目)
+# 3. Renode による実機不要エンドツーエンド検証 (全 6 スイート・84 項目)
 for ph in 1 2 3 4 4_canfd 5; do
   HOME=/tmp/renode_home CFFIXED_USER_HOME=/tmp/renode_home python3 "renode/verify_openvela_phase${ph}.py"
 done
@@ -70,7 +70,7 @@ done
 
 - `vendor/nxp/chips/mcxw72/` — MCXW727C チップドライバ（ROM ベクタ、クロック、IRQ、SysTick、`LPUART0/1`、`RGPIO`、`LPSPI1`、`LPI2C1`、`LPADC0`、`FlexCAN0` Classic/CAN-FD、`LPTMR0`、`LPIT0`、`TPM0`、`WDOG0`、`RTC`、`CRC0`）。
 - `vendor/nxp/boards/mcxw72/frdm-mcxw72/` — FRDM-MCXW72 ボード設定（`nsh`、`sensor`、`full`、`canfd`）、リンカスクリプト、起動処理、uORB センサドライバ、NSH ツール（`canctl`、`pwmctl`、`wdogctl`、`p5ctl`）。
-- `renode/` — Renode プラットフォームモデルおよび 6 スイート自動回帰テスト（`83/83` 項目）。
+- `renode/` — Renode プラットフォームモデルおよび 6 スイート自動回帰テスト（`84/84` 項目）。
 - `scripts/` — 構築・ビルド・NBU 安全書込・18 項目非破壊実機検証スクリプト。
 - `tools/frdm_mcxw72_mcp/` — MCP サーバおよび単体テスト。
 - `.agents/skills/frdm-mcxw72-openvela/` — ボード／実機デバッグ用 Agent Skill。

@@ -29,7 +29,6 @@
 #include "mcxw72_serial.h"
 
 #define MCXW72_LPUART_CLK_HZ        96000000u
-#define MCXW72_LPUART_MAX_ERR_PPM   25000u   /* <= 2.5% maximum baud error */
 #define MCXW72_LPUART_CTRL_RSRC     (1u << 5)
 #define MCXW72_LPUART_CTRL_LOOPS    (1u << 7)
 
@@ -147,16 +146,22 @@ static uart_dev_t g_lpuart0_dev =
 };
 #endif
 
-/* Compute optimal NXP LPUART OSR (4..31, i.e., 5x..32x) and SBR (1..8191)
- * for MCXW72_LPUART_CLK_HZ (96 MHz), enforcing <= 2.5% baud error.
- * Returns OK and fills *out_baud_reg, or -EINVAL if unachievable.
+/* Compute optimal NXP LPUART OSR (3..31, i.e., 4x..32x) and SBR (1..8191)
+ * for MCXW72_LPUART_CLK_HZ (96 MHz), enforcing the exact <= 2.5% bound:
+ *   |clk - baud * D| / (baud * D) <= 1 / 40   <=>   40 * |clk - baud * D| <= baud * D
+ * Compares rational relative errors exactly without intermediate truncation
+ * across both floor and ceil SBR candidates for every OSR, preferring higher
+ * OSR on exact ties. Returns OK and fills *out_baud_reg, or -EINVAL.
  */
 
 static int mcxw72_lpuart_calc_baud(uint32_t baud, uint32_t *out_baud_reg)
 {
+  const uint64_t clk = (uint64_t)MCXW72_LPUART_CLK_HZ;
   uint32_t best_osr = 0u;
   uint32_t best_sbr = 0u;
-  uint64_t best_err_ppm = UINT64_MAX;
+  uint64_t best_num = 0ull;
+  uint64_t best_den = 0ull;
+  bool found = false;
   uint32_t osr;
 
   if (baud < 1200u || baud > 3000000u || out_baud_reg == NULL)
@@ -164,39 +169,61 @@ static int mcxw72_lpuart_calc_baud(uint32_t baud, uint32_t *out_baud_reg)
       return -EINVAL;
     }
 
-  /* Search highest OSR first so ties prefer higher oversampling ratio */
+  /* Search highest OSR first so exact ties prefer higher oversampling ratio */
 
   for (osr = 31u; osr >= 3u; osr--)
     {
-      uint64_t div = (uint64_t)(osr + 1u) * (uint64_t)baud;
-      uint64_t sbr = ((uint64_t)MCXW72_LPUART_CLK_HZ + (div / 2ull)) / div;
-      uint64_t actual;
-      uint64_t diff;
-      uint64_t err_ppm;
+      uint64_t mult = (uint64_t)(osr + 1u);
+      uint64_t step = mult * (uint64_t)baud;
+      uint64_t base_sbr = clk / step;
+      uint64_t cands[2];
+      int ci;
 
-      if (sbr < 1ull || sbr > (uint64_t)MCXW72_LPUART_BAUD_SBR_MASK)
+      cands[0] = base_sbr;
+      cands[1] = base_sbr + 1ull;
+
+      for (ci = 0; ci < 2; ci++)
         {
-          continue;
-        }
+          uint64_t sbr = cands[ci];
+          uint64_t prod;
+          uint64_t num;
 
-      actual = (uint64_t)MCXW72_LPUART_CLK_HZ / ((uint64_t)(osr + 1u) * sbr);
-      diff = (actual >= (uint64_t)baud) ? (actual - (uint64_t)baud)
-                                        : ((uint64_t)baud - actual);
-      err_ppm = (diff * 1000000ull) / (uint64_t)baud;
-
-      if (err_ppm < best_err_ppm)
-        {
-          best_err_ppm = err_ppm;
-          best_osr = osr;
-          best_sbr = (uint32_t)sbr;
-          if (err_ppm == 0ull)
+          if (sbr < 1ull || sbr > (uint64_t)MCXW72_LPUART_BAUD_SBR_MASK)
             {
-              break;
+              continue;
+            }
+
+          prod = step * sbr;
+          num = (clk >= prod) ? (clk - prod) : (prod - clk);
+
+          /* Exact <= 2.5% acceptance bound (zero truncation) */
+
+          if (40ull * num > prod)
+            {
+              continue;
+            }
+
+          /* Because 40 * num <= prod and prod <= 1.025 * 96e6 < 1e8,
+           * num < 2.5e6, so num * best_den < 2.5e14 << UINT64_MAX.
+           */
+
+          if (!found || (num * best_den < best_num * prod))
+            {
+              found = true;
+              best_num = num;
+              best_den = prod;
+              best_osr = osr;
+              best_sbr = (uint32_t)sbr;
+              if (num == 0ull)
+                {
+                  goto done;
+                }
             }
         }
     }
 
-  if (best_sbr == 0u || best_err_ppm > (uint64_t)MCXW72_LPUART_MAX_ERR_PPM)
+done:
+  if (!found)
     {
       return -EINVAL;
     }

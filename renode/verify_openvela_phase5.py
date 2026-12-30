@@ -3,27 +3,31 @@
 
 Verifies all remaining CM33_0-safe board peripherals (NBU 0x48800000 untouched):
   - RTC (/dev/rtc0, 32.768 kHz, IRQ 32):
-      * 32.768 kHz sub-second TPR progression
+      * Cold-boot set=0 (SR.TIF==1), 32.768 kHz live sub-second TPR progression
       * RTC_SET_TIME / RTC_RD_TIME / RTC_HAVE_SET_TIME monotonic ticking
       * Negative control (reltime=0 -> EINVAL), RTC_CANCEL_ALARM, real relative
         alarm delivery via IRQ 32
       * M-03 boundary-crossing regression test (TSR advances to TAR during TAR
-        write -> driver detects missed edge & delivers callback deterministically)
-      * Low-epoch (epoch=500) VBAT & .noinit `set=1` retention across a real
-        WDOG0 hardware reset (verified with sysbus.wdog0 ResetCount 0 -> 1!)
+        write -> driver detects missed edge & delivers callback immediately, wait_ms=0)
+      * R2-M03 post-TAR unstable-TSR fault-injection regression (driver returns
+        ETIMEDOUT=110 and disarms IER.TAIE=0 & TAR=0)
+      * Low-epoch (epoch=500) hardware-native VBAT validity (`SR.TIF==0 &&
+        SR.TOF==0 && SR.TCE==1`, set=1) retention across an attributed WDOG0
+        hardware reset (`sysbus.wdog0 ResetCount 0 -> 1`)
   - LPUART0 (/dev/ttyS1, PTA16/17 ALT6, IRQ 44):
       * PORTA PCR16/17 ALT6 pinmux verification
-      * M-02/M-04 termios negative controls (unachievable 2.5 Mbps baud, PARENB,
-        CS7 rejected EINVAL with hardware BAUD register unchanged)
-      * Genuine hardware baud reconfiguration 115200 -> 921600 (0x0C000008,
-        OSR=12/13x, SBR=8, +0.16%) -> 115200 (0x19000020, OSR=25/26x, SBR=32)
-        verified both via software readback (incl. raw flags) and Renode sysbus
+      * M-02/R2-M02/M-04 termios negative controls (unachievable 2.6 Mbps and
+        exact 2.5% counterexample 2,601,623 bps, plus PARENB and CS7 rejected
+        EINVAL with hardware BAUD register unchanged)
+      * Genuine hardware baud reconfiguration 115200 -> 921600 (0x19000004,
+        OSR=25/26x, SBR=4, +0.16%) -> 115200 (0x10000031, OSR=16/17x, SBR=49,
+        +0.04%) verified via full cfmakeraw() flag readback and Renode sysbus
         LPUART0 BAUD register readback
       * External UARTEchoPeer (NO internal loopback!) verifying 47-byte exact
         TX/RX echo while /dev/console & /dev/ttyS0 remain healthy
   - LPIT0 (/dev/timer1, 48 MHz, IRQ 36) & LPTMR0 (/dev/timer0, 32.768 kHz, IRQ 34):
       * Separated stages discarding pre-start stale lines, requiring active-state
-        (flags=00000003) mid-countdown & 0 -> 1 -> 2 -> 3 signal progression on EACH
+        (flags=00000003) mid-countdown & complete 0 -> 1 -> 2 -> 3 progression on EACH
       * Simultaneous concurrent coexistence via `p5ctl timers` (both running at
         once with distinct signals SIGUSR1/SIGUSR2 + mid-countdown + post-stop check)
   - CRC0 (0x40023000 hardware CRC accelerator):
@@ -116,6 +120,17 @@ sysbus.rtc0 ForceBoundaryAdvanceOnNextTar true
 sysbus.mculink_vcom Inject "p5ctl rtc alarm_only 1"
 emulation RunFor "0.2"
 
+# 8b. R2-M03 post-TAR unstable-TSR fault injection: verify driver returns
+#     ETIMEDOUT (errno=110) and disarms IER.TAIE=0 & TAR=0 cleanly!
+echo "STAGE_BEGIN_P5_RTC_UNSTABLE"
+sysbus.rtc0 ForceUnstableTsrAfterNextTar true
+sysbus.mculink_vcom Inject "p5ctl rtc alarm_only 1"
+emulation RunFor "0.2"
+echo "RTC_IER_AFTER_TIMEOUT"
+sysbus.rtc0 ReadDoubleWord 0x1C
+echo "RTC_TAR_AFTER_TIMEOUT"
+sysbus.rtc0 ReadDoubleWord 0x08
+
 # 9. Low-epoch (500) VBAT hardware validity (set=1) retention across REAL WDOG0 reset (m-04, m-06)
 echo "STAGE_BEGIN_P5_RTC_RETENTION"
 echo "WDOG_RESETS_BEFORE"
@@ -166,9 +181,10 @@ def check_single_timer_stage(stage_text: str) -> bool:
     sigs = [int(r[3]) for r in rows]
     all_active = all(int(r[0], 16) == 3 for r in rows)
     mid_seen = any(0 < int(r[2]) < int(r[1]) for r in rows)
-    # Must show monotonic progression from 0 through >= 3 strictly inside active window
+    # Must show complete monotonic 0 -> 1 -> 2 -> 3 progression strictly inside active window (R2-m03)
     monotonic = all(sigs[i] <= sigs[i + 1] for i in range(len(sigs) - 1))
-    return all_active and mid_seen and monotonic and (sigs[0] <= 1) and (sigs[-1] >= 3)
+    full_seq = (sigs[0] == 0) and ({0, 1, 2, 3}.issubset(set(sigs)))
+    return all_active and mid_seen and monotonic and full_seq
 
 
 def main() -> int:
@@ -205,6 +221,8 @@ def main() -> int:
     st_rtc_raw = extract_stage(out, "P5_RTC")
     st_rtc = vcom_text(st_rtc_raw)
     st_bnd = vcom_text(extract_stage(out, "P5_RTC_BOUNDARY"))
+    st_unst_raw = extract_stage(out, "P5_RTC_UNSTABLE")
+    st_unst = vcom_text(st_unst_raw)
     st_ret_raw = extract_stage(out, "P5_RTC_RETENTION")
     st_ret = vcom_text(st_ret_raw)
 
@@ -214,6 +232,8 @@ def main() -> int:
     uart_hw_baud = parse_int(st_uart_raw, "UART0_HW_BAUD")
     tpr_before = parse_int(st_rtc_raw, "RTC_TPR_BEFORE")
     tpr_after = parse_int(st_rtc_raw, "RTC_TPR_AFTER")
+    ier_after_to = parse_int(st_unst_raw, "RTC_IER_AFTER_TIMEOUT")
+    tar_after_to = parse_int(st_unst_raw, "RTC_TAR_AFTER_TIMEOUT")
     wdog_before = parse_int(st_ret_raw, "WDOG_RESETS_BEFORE")
     wdog_after = parse_int(st_ret_raw, "WDOG_RESETS_AFTER")
 
@@ -246,8 +266,9 @@ def main() -> int:
          ("empty CRC32=0x00000000" in st_crc) and
          ("invalid mode rejected EINVAL" in st_crc) and
          ("p5ctl crc SUMMARY: failed=0" in st_crc)),
-        ("LPUART0 (/dev/ttyS1): negative controls (2.6M/PARENB/CS7 EINVAL), genuine 921600<->115200 HW BAUD (0x19000004->0x10000031) + 47B peer echo",
+        ("LPUART0 (/dev/ttyS1): negative controls (2.6M/2601623/PARENB/CS7 EINVAL), genuine 921600<->115200 HW BAUD (0x19000004->0x10000031) + 47B peer echo",
          ("baud=2600000 rejected EINVAL (hw unchanged)" in st_uart) and
+         ("baud=2601623 rejected EINVAL (hw unchanged)" in st_uart) and
          ("PARENB rejected EINVAL (hw unchanged)" in st_uart) and
          ("CS7 rejected EINVAL (hw unchanged)" in st_uart) and
          ("termios 921600 raw reconfigured hw_baud=0x19000004" in st_uart) and
@@ -256,7 +277,7 @@ def main() -> int:
          ("mode=peer echoed 47/47 bytes exact" in st_uart) and
          ("p5ctl uart1 SUMMARY: mode=peer failed=0" in st_uart) and
          (uart_peer_bytes == 47)),
-        ("LPIT0 (/dev/timer1) & LPTMR0 (/dev/timer0): separated post-start active countdown + simultaneous coexistence (`p5ctl timers`)",
+        ("LPIT0 (/dev/timer1) & LPTMR0 (/dev/timer0): separated post-start active countdown (0->1->2->3) + simultaneous coexistence (`p5ctl timers`)",
          lpit1_ok and lptmr0_ok and coex_ok),
         ("RTC (/dev/rtc0): cold set=0, 32.768 kHz TPR progression, set, reltime=0 EINVAL, cancel & IRQ 32 alarm fired=1",
          (cold_set == 0) and
@@ -269,6 +290,10 @@ def main() -> int:
          (ep1 >= 1767225602) and (set1 == 1)),
         ("RTC M-03 boundary-crossing regression: TSR reaching TAR during TAR write fires immediately (fired=1 wait_ms=0)",
          ("fired=1 wait_ms=0" in st_bnd) and ("p5ctl rtc alarm SUMMARY: failed=0" in st_bnd)),
+        ("RTC R2-M03 post-TAR unstable-TSR fault injection: returns ETIMEDOUT(110) and disarms TAIE=0 & TAR=0",
+         ("setrelative errno=110" in st_unst) and
+         (ier_after_to >= 0 and (ier_after_to & (1 << 2)) == 0) and
+         (tar_after_to == 0)),
         ("RTC low-epoch (500) VBAT hardware validity (set=1) retention across attributed WDOG0 reset (ResetCount 0 -> 1)",
          (wdog_before == 0) and (wdog_after == 1) and
          ("NuttShell (NSH)" in st_ret) and (500 <= ep2 <= 520) and (set2 == 1)),

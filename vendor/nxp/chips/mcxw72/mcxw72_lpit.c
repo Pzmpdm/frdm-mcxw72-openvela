@@ -137,6 +137,7 @@ static int lpit_isr(int irq, void *context, void *arg)
                 }
               priv->timeout_us = next_interval;
               putreg32(0u, priv->base + LPIT_TCTRL0_OFF);
+              putreg32(LPIT_MSR_TIF0, priv->base + LPIT_MSR_OFF);
               putreg32(lpit_us_to_tval(next_interval),
                        priv->base + LPIT_TVAL0_OFF);
               putreg32(LPIT_TCTRL_T_EN, priv->base + LPIT_TCTRL0_OFF);
