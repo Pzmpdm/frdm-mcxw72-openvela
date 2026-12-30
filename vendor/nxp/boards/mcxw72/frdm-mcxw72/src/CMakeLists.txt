@@ -2,7 +2,19 @@
 # vendor/nxp/boards/mcxw72/frdm-mcxw72/src/CMakeLists.txt
 #
 
-set(SRCS mcxw72_bringup.c)
+set(SRCS mcxw72_bringup.c mcxw72_userleds.c)
+
+if(CONFIG_INPUT_BUTTONS_LOWER)
+  list(APPEND SRCS mcxw72_buttons.c)
+endif()
+
+if(CONFIG_FRDM_MCXW72_FXLS8964AF)
+  list(APPEND SRCS fxls8964af_uorb.c)
+endif()
+
+if(CONFIG_FRDM_MCXW72_ALS_PT19)
+  list(APPEND SRCS als_pt19_uorb.c)
+endif()
 
 target_sources(board PRIVATE ${SRCS})
 target_include_directories(board PRIVATE ${NUTTX_CHIP_ABS_DIR}

@@ -4,10 +4,17 @@
 
 if ARCH_BOARD_CUSTOM
 
+config FRDM_MCXW72_BOARD
+	bool "NXP FRDM-MCXW72 Board Support"
+	default y
+	select ARCH_HAVE_LEDS
+	select ARCH_HAVE_BUTTONS
+	select ARCH_HAVE_IRQBUTTONS
+
 config FRDM_MCXW72_LITTLEFS_AUTOMOUNT
 	bool "Auto-mount LittleFS on MX25R6435F external SPI Flash (/data)"
-	default n
-	depends on MCXW72_LPSPI1 && MTD_MX25RXX && FS_LITTLEFS
+	default y
+	depends on MCXW72_LPSPI1 && MTD_M25P && FS_LITTLEFS
 
 config FRDM_MCXW72_FXLS8964AF
 	bool "Register FXLS8964AF 3-axis accelerometer on LPI2C1 as uORB sensor"
@@ -15,8 +22,8 @@ config FRDM_MCXW72_FXLS8964AF
 	depends on MCXW72_LPI2C1 && SENSORS
 
 config FRDM_MCXW72_ALS_PT19
-	bool "Register ALS-PT19 ambient light sensor on LPADC0"
+	bool "Register ALS-PT19 ambient light sensor on LPADC0 as uORB sensor"
 	default n
-	depends on MCXW72_LPADC0
+	depends on MCXW72_LPADC0 && SENSORS
 
 endif

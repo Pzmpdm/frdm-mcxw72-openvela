@@ -289,18 +289,18 @@ lpi2c1: I2C.S32K3XX_LowPowerInterIntegratedCircuit @ {
     -> nvic@40
 
 // LPSPI0 (0x4003_6000 / 0x5003_6000)
-lpspi0: SPI.IMXRT_LPSPI @ {
+lpspi0: SPI.NXP_LPSPI @ {
         sysbus 0x40036000;
         sysbus 0x50036000
     }
-    -> nvic@42
+    IRQ -> nvic@42
 
 // LPSPI1 (PTB0 PCS0 / PTB1 SIN / PTB2 SCK / PTB3 SOUT - MX25R6435F 64Mbit NOR Flash)
-lpspi1: SPI.IMXRT_LPSPI @ {
+lpspi1: SPI.NXP_LPSPI @ {
         sysbus 0x40037000;
         sysbus 0x50037000
     }
-    -> nvic@43
+    IRQ -> nvic@43
 
 // FlexCAN0 (PTC4 TX / PTC5 RX - TJA1462AT 5Mbps CAN-FD Transceiver, J21)
 // Note: Renode's NXP_FlexCAN model requires numberOfMessageBuffers >= 64 (IFLAG2/IMASK2).
