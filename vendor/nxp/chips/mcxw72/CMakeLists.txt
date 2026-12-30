@@ -6,6 +6,7 @@ set(SRCS
     mcxw72_vectors.c
     mcxw72_start.c
     mcxw72_clock.c
+    mcxw72_wdog.c
     mcxw72_gpio.c
     mcxw72_irq.c
     mcxw72_timerisr.c

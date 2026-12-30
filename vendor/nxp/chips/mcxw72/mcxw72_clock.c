@@ -10,78 +10,7 @@
 #include "arm_internal.h"
 #include "hardware/mcxw72_memorymap.h"
 #include "mcxw72_clock.h"
-
-static int mcxw72_wdog_disable(uintptr_t base)
-{
-  uint32_t cs;
-  uint32_t timeout;
-  bool ulk_ok = false;
-  bool rcs_ok = false;
-
-  /* NXP WDOG32 disable sequence (matches MCXW727C SystemInit):
-   * 1. Unlock via 32-bit or 16-bit CNT sequence per CMD32EN
-   * 2. Wait for CS.ULK (bit 11) == 1
-   * 3. Write TOVAL FIRST (writing CS commits and immediately relocks WDOG32!)
-   * 4. Write CS with EN=0, UPDATE=1, CMD32EN=1
-   * 5. Wait for CS.RCS (bit 10) == 1 and verify CS.EN == 0
-   */
-
-  if ((getreg32(base + MCXW72_WDOG_CS_OFFSET) & (1u << 13)) != 0u)
-    {
-      putreg32(MCXW72_WDOG_UNLOCK_KEY, base + MCXW72_WDOG_CNT_OFFSET);
-    }
-  else
-    {
-      putreg32(0xC520u, base + MCXW72_WDOG_CNT_OFFSET);
-      putreg32(0xD928u, base + MCXW72_WDOG_CNT_OFFSET);
-    }
-
-  timeout = 500000u;
-  while (timeout > 0u)
-    {
-      if ((getreg32(base + MCXW72_WDOG_CS_OFFSET) & (1u << 11)) != 0u)
-        {
-          ulk_ok = true;
-          break;
-        }
-      timeout--;
-    }
-
-  if (!ulk_ok)
-    {
-      return -ETIMEDOUT;
-    }
-
-  putreg32(0xFFFFu, base + MCXW72_WDOG_TOVAL_OFFSET);
-
-  cs  = getreg32(base + MCXW72_WDOG_CS_OFFSET);
-  cs &= ~MCXW72_WDOG_CS_EN;
-  cs |= MCXW72_WDOG_CS_UPDATE | (1u << 13); /* UPDATE | CMD32EN */
-  putreg32(cs, base + MCXW72_WDOG_CS_OFFSET);
-
-  timeout = 500000u;
-  while (timeout > 0u)
-    {
-      if ((getreg32(base + MCXW72_WDOG_CS_OFFSET) & (1u << 10)) != 0u)
-        {
-          rcs_ok = true;
-          break;
-        }
-      timeout--;
-    }
-
-  if (!rcs_ok)
-    {
-      return -ETIMEDOUT;
-    }
-
-  if ((getreg32(base + MCXW72_WDOG_CS_OFFSET) & MCXW72_WDOG_CS_EN) != 0u)
-    {
-      return -EIO;
-    }
-
-  return OK;
-}
+#include "mcxw72_wdog.h"
 
 void mcxw72_mrcc_enable(uint32_t mrcc_offset)
 {
@@ -124,10 +53,10 @@ int mcxw72_clock_init(void)
   bool ready;
   int ret;
 
-  /* Disable WDOG0 early (WDOG1 is clock-gated off at reset; touching it
-   * without MRCC clock causes a precise BusFault on real MCXW727C silicon). */
+  /* Disable WDOG0 early using shared WDOG32 helper (WDOG1 is clock-gated
+   * off at reset; touching it without MRCC clock causes a BusFault). */
 
-  ret = mcxw72_wdog_disable(MCXW72_WDOG0_BASE);
+  ret = mcxw72_wdog0_disable_early();
   if (ret < 0)
     {
       return ret;

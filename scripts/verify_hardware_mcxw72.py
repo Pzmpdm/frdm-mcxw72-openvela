@@ -110,6 +110,11 @@ def main() -> int:
         out_if_up2 = run("ifconfig", 0.6)
         out_pwm_test = run("pwmctl test", 1.2)
         out_pwm_ramp = run("pwmctl ramp 1000 3 60", 1.8)
+        out_wdog_st = run("wdogctl status", 0.5)
+        # Non-destructive WDOG0 test: 1500 ms timeout, 6 pings every 300 ms (1.8 s > timeout), then clean STOP
+        out_wdog_test = run("wdogctl test 1500 6 300", 2.8)
+        # Observe > 2x timeout (3.2 s) after STOP to prove zero unintended reset
+        time.sleep(3.2)
         out_free = run("free", 0.6)
 
         # Wait so total elapsed between /proc/uptime samples is >= 5s (verifies WDOG0 disabled)
@@ -152,8 +157,8 @@ def main() -> int:
     checks = [
         ("NSH prompt (openvela>)", "openvela>" in out_prompt or "openvela>" in out_uname),
         ("uname reports NuttX on frdm-mcxw72", ("NuttX" in out_uname) and ("frdm-mcxw72" in out_uname)),
-        ("/dev nodes registered (mtd0, timer0, pwm0, userleds, buttons, i2c1, uorb)",
-         all(k in out_dev for k in ("mtd0", "timer0", "pwm0", "userleds", "buttons", "i2c1", "uorb"))),
+        ("/dev nodes registered (mtd0, timer0, pwm0, watchdog0, userleds, buttons, i2c1, uorb)",
+         all(k in out_dev for k in ("mtd0", "timer0", "pwm0", "watchdog0", "userleds", "buttons", "i2c1", "uorb"))),
         ("/dev/uorb sensors registered (sensor_accel0, sensor_light0)",
          ("sensor_accel0" in out_uorb) and ("sensor_light0" in out_uorb)),
         ("LPI2C1 100 kHz scan detects real FXLS8964AF @ 0x19",
@@ -187,6 +192,13 @@ def main() -> int:
          ("ch=4 rejected EINVAL" in out_pwm_test) and
          ("userleds SETALL issued (D14 ON, D13 isolated)" in out_pwm_test) and
          ("pwmctl RAMP OK freq=1000 steps=3" in out_pwm_ramp)),
+        ("WDOG0 Phase 4B.2 watchdog (/dev/watchdog0 stopped at boot, keepalive + clean stop + >2x obs)",
+         ("watchdog0 active=0" in out_wdog_st) and
+         ("timeout=0 rejected EINVAL" in out_wdog_test) and
+         ("timeout=999999 rejected EINVAL" in out_wdog_test) and
+         ("sustained 6 keepalives" in out_wdog_test) and
+         ("stopped cleanly" in out_wdog_test) and
+         ("wdogctl test SUMMARY: failed=0" in out_wdog_test)),
         (f"Heap healthy (free={free_bytes} B > 180000 B)", free_bytes > 180000),
         (f"No WDOG0 reset (monotonic /proc/uptime {t1:.2f}s -> {t2:.2f}s, delta={uptime_delta:.2f}s >= 5.0s)",
          (uptime_delta >= 5.0) and (t2 > t1) and no_boot_banner),

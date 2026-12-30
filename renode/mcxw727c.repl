@@ -152,24 +152,13 @@ elif request.IsRead:
     request.Value = regs.get(request.Offset, 0)
 '''
 
-// WDOG0 & WDOG1 - 32-bit Watchdog Timers (ULK + RCS always ready so init/disable passes)
-wdog0: Python.PythonPeripheral @ {
+// WDOG0 - 32-bit Hardware Watchdog Timer (32.768 kHz / 256 = 128 Hz; WDOG1 remains untouched)
+wdog0: Timers.NXP_WDOG32 @ {
         sysbus 0x4001A000;
         sysbus 0x5001A000
     }
-    size: 0x1000
-    initable: true
-    script: '''
-if request.IsInit:
-    regs = {0x00: 0x00002920, 0x04: 0x00000000, 0x08: 0x0000FFFF, 0x0C: 0x00000000}
-elif request.IsWrite:
-    if request.Offset == 0x00:
-        regs[0x00] = request.Value | (1 << 11) | (1 << 10)  # ULK | RCS
-    else:
-        regs[request.Offset] = request.Value
-elif request.IsRead:
-    request.Value = regs.get(request.Offset, 0)
-'''
+    frequency: 32768
+    IRQ -> nvic@23
 
 wdog1: Python.PythonPeripheral @ {
         sysbus 0x4001B000;

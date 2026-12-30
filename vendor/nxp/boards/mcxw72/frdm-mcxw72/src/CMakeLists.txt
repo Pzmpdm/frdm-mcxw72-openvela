@@ -41,3 +41,13 @@ if(CONFIG_FRDM_MCXW72_PWMCTL)
     SRCS
     mcxw72_pwmctl.c)
 endif()
+
+if(CONFIG_FRDM_MCXW72_WDOGCTL)
+  nuttx_add_application(
+    NAME
+    wdogctl
+    STACKSIZE
+    2048
+    SRCS
+    mcxw72_wdogctl.c)
+endif()

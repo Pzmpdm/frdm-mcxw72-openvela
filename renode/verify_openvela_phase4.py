@@ -209,6 +209,29 @@ sysbus.gpioa.led_blue State
 echo "LED_GREEN_STOP"
 sysbus.gpioa.led_green State
 
+# 8. Phase 4B.2: WDOG0 (/dev/watchdog0) keepalive (>=5 windows), invalid timeout rejection, stop (no reset)
+echo "STAGE_BEGIN_WDOG_KEEPALIVE_STOP"
+echo "WDOG_RESETS_BOOT"
+sysbus.wdog0 ResetCount
+sysbus.mculink_vcom Inject "wdogctl status"
+emulation RunFor "0.1"
+# 150 ms timeout, 10 pings every 80 ms => 800 ms (> 5.3x timeout windows) without reset!
+sysbus.mculink_vcom Inject "wdogctl test 150 10 80"
+emulation RunFor "1.2"
+# Wait 400 ms (> 2.6x timeout) after STOP to verify WDOG0 is truly stopped
+emulation RunFor "0.4"
+echo "WDOG_RESETS_AFTER_STOP"
+sysbus.wdog0 ResetCount
+
+# 9. Phase 4B.2: Withheld keepalive triggers EXACTLY ONE clean reset back to openvela> NSH
+echo "STAGE_BEGIN_WDOG_EXPIRE"
+sysbus.mculink_vcom Inject "wdogctl expire 200"
+emulation RunFor "0.9"
+echo "WDOG_RESETS_AFTER_EXPIRE"
+sysbus.wdog0 ResetCount
+sysbus.mculink_vcom Inject "uname -a"
+emulation RunFor "0.15"
+
 quit
 """
 
@@ -229,6 +252,11 @@ def vcom_text(chunk: str) -> str:
 def parse_hex(chunk: str, marker: str) -> int:
     m = re.search(rf"(?m)^{marker}\s*$.*?^\s*(0x[0-9a-fA-F]+)\s*$", chunk, re.M | re.S)
     return int(m.group(1), 16) if m else -1
+
+
+def parse_int(chunk: str, marker: str) -> int:
+    m = re.search(rf"(?m)^{marker}\s*$.*?^\s*(0x[0-9a-fA-F]+|\d+)\s*$", chunk, re.M | re.S)
+    return int(m.group(1), 0) if m else -1
 
 
 def parse_bool(chunk: str, marker: str):
@@ -277,6 +305,10 @@ def main() -> int:
     st_pwm_1k = vcom_text(st_pwm_1k_raw)
     st_pwm_200_raw = extract_stage(out, "PWM_200HZ_AND_STOP")
     st_pwm_200 = vcom_text(st_pwm_200_raw)
+    st_wdog_raw = extract_stage(out, "WDOG_KEEPALIVE_STOP")
+    st_wdog = vcom_text(st_wdog_raw)
+    st_wexp_raw = extract_stage(out, "WDOG_EXPIRE")
+    st_wexp = vcom_text(st_wexp_raw)
 
     c500 = parse_hex(st_def_raw, "CTRL1_500_START")
     c125 = parse_hex(st_sweep_raw, "CTRL1_125_START")
@@ -317,6 +349,10 @@ def main() -> int:
     led_r_stop = parse_bool(st_pwm_200_raw, "LED_RED_STOP")
     led_b_stop = parse_bool(st_pwm_200_raw, "LED_BLUE_STOP")
     led_g_stop = parse_bool(st_pwm_200_raw, "LED_GREEN_STOP")
+
+    wdog_resets_boot = parse_int(st_wdog_raw, "WDOG_RESETS_BOOT")
+    wdog_resets_stop = parse_int(st_wdog_raw, "WDOG_RESETS_AFTER_STOP")
+    wdog_resets_exp = parse_int(st_wexp_raw, "WDOG_RESETS_AFTER_EXPIRE")
 
     checks = [
         ("Renode exited cleanly (rc == 0)", proc.returncode == 0),
@@ -379,9 +415,25 @@ def main() -> int:
          ("pwmctl STOPPED" in st_pwm_200) and
          (sc_stop == 0) and (c0v_stop == 0) and
          (led_r_stop is False) and (led_b_stop is False) and (led_g_stop is False)),
+        # 4B.2 WDOG0 Watchdog
+        ("4B.2: /dev/watchdog0 stopped at boot (active=0, ResetCount==0)",
+         ("watchdog0" in st_pwm_test) and
+         ("watchdog0 active=0" in st_wdog) and (wdog_resets_boot == 0)),
+        ("4B.2: Invalid timeouts (0 & 999999 ms) rejected EINVAL; 10x keepalives (>5 windows) & STOP prevent reset",
+         ("timeout=0 rejected EINVAL" in st_wdog) and
+         ("timeout=999999 rejected EINVAL" in st_wdog) and
+         ("sustained 10 keepalives" in st_wdog) and
+         ("stopped cleanly" in st_wdog) and
+         ("wdogctl test SUMMARY: failed=0" in st_wdog) and
+         (wdog_resets_stop == 0)),
+        ("4B.2: Withheld keepalive triggers EXACTLY ONE clean reset (ResetCount==1) & boots back to NSH",
+         ("wdogctl EXPIRE armed timeout=200 ms" in st_wexp) and
+         (wdog_resets_exp == 1) and
+         ("NuttShell (NSH)" in st_wexp) and
+         ("frdm-mcxw72" in st_wexp)),
     ]
 
-    print("\n=== PHASE 4 (4A.1 + 4B.1) VERIFICATION SUMMARY ===")
+    print("\n=== PHASE 4 (4A.1 + 4B.1 + 4B.2) VERIFICATION SUMMARY ===")
     failed = 0
     for name, ok in checks:
         print(f"  [{'PASS' if ok else 'FAIL'}] {name}")

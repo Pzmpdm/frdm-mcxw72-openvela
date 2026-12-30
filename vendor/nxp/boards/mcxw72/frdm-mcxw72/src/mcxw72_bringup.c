@@ -40,6 +40,10 @@
 #  include "mcxw72_tpm.h"
 #endif
 
+#ifdef CONFIG_MCXW72_WDOG0
+#  include "mcxw72_wdog.h"
+#endif
+
 #include "frdm_mcxw72.h"
 
 int frdm_mcxw72_bringup(void)
@@ -185,6 +189,15 @@ int frdm_mcxw72_bringup(void)
   if (ret < 0)
     {
       serr("ERROR: mcxw72_tpm_pwm_initialize(/dev/pwm0) failed: %d\n", ret);
+      status = ret;
+    }
+#endif
+
+#ifdef CONFIG_MCXW72_WDOG0
+  ret = mcxw72_wdog_initialize("/dev/watchdog0");
+  if (ret < 0)
+    {
+      serr("ERROR: mcxw72_wdog_initialize(/dev/watchdog0) failed: %d\n", ret);
       status = ret;
     }
 #endif

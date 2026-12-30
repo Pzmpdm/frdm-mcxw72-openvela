@@ -42,7 +42,7 @@ MAX_MCP_MESSAGE_BYTES = 1 * 1024 * 1024
 MAX_CM33_FLASH_BYTES = 2 * 1024 * 1024  # 2 MiB @ 0x00000000..0x001FFFFF
 ALLOWED_CONFIGS = ("nsh", "sensor", "full", "canfd")
 ALLOWED_BUILD_ACTIONS = ("build", "clean")
-ALLOWED_PHASES = ("1", "2", "3", "4", "all")
+ALLOWED_PHASES = ("1", "2", "3", "4", "4_canfd", "all")
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_JLINK_DEVICE = "MCXW727C_M33_0"
 DEFAULT_JLINK_SPEED = "4000"
@@ -324,7 +324,7 @@ def tool_build_firmware(args: Dict[str, Any]) -> Dict[str, Any]:
 
 def tool_run_renode_suite(args: Dict[str, Any]) -> Dict[str, Any]:
     phase = args.get("phase", "all")
-    phases = ["1", "2", "3", "4"] if phase == "all" else [phase]
+    phases = ["1", "2", "3", "4", "4_canfd"] if phase == "all" else [phase]
 
     results: Dict[str, Any] = {}
     all_ok = True

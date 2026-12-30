@@ -74,6 +74,11 @@ config MCXW72_TPM0_PWM
 	select PWM
 	select PWM_MULTICHAN
 
+config MCXW72_WDOG0
+	bool "WDOG0 (32.768 kHz/256 Hardware Watchdog /dev/watchdog0)"
+	default n
+	select WATCHDOG
+
 endmenu
 
 endif

@@ -50,4 +50,9 @@ config FRDM_MCXW72_PWMCTL
 	default n
 	depends on MCXW72_TPM0_PWM
 
+config FRDM_MCXW72_WDOGCTL
+	bool "Install out-of-tree NSH utility 'wdogctl' (WDOG0 /dev/watchdog0 test)"
+	default n
+	depends on MCXW72_WDOG0
+
 endif
