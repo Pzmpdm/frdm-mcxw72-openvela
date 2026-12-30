@@ -40,7 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 MAX_MCP_MESSAGE_BYTES = 1 * 1024 * 1024
 MAX_CM33_FLASH_BYTES = 2 * 1024 * 1024  # 2 MiB @ 0x00000000..0x001FFFFF
-ALLOWED_CONFIGS = ("nsh", "sensor", "full")
+ALLOWED_CONFIGS = ("nsh", "sensor", "full", "canfd")
 ALLOWED_BUILD_ACTIONS = ("build", "clean")
 ALLOWED_PHASES = ("1", "2", "3", "4", "all")
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")

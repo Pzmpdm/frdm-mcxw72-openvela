@@ -43,4 +43,19 @@ Reproducible real-silicon verification record for the **openvela (Apache NuttX)*
 | 12 | Free heap | `199,848 B` free / `210,432 B` total (`10,584 B` used) | PASS |
 | 13 | WDOG0 disabled stability | Monotonic `cat /proc/uptime`: `2.76 s -> 24.91 s` (`+22.15 s`, zero boot banners / unintended resets while `WDOG0` is disabled; active watchdog driver scheduled in Phase 4B.2) | PASS |
 
-> **Scope note**: On-board `FlexCAN0` bidirectional CAN frame exchange requires an external CAN bus transceiver/peer on **`J21`** (`CANH`/`CANL`); controller bring-up, `UP -> DOWN -> UP` register lifecycle, and `SIOCGCANBITRATE`/`SIOCSCANBITRATE` + `CTRL1` register programming are verified on physical silicon, while full multi-frame bidirectional Standard/Extended/RTR/exhaustion/saturation/freeze-rollback/direct-recovery/R5-01 poll notification CAN bus exchange and `TPM0` register/pinmux/D13-isolation assertions are verified deterministically in `renode/verify_openvela_phase3.py` (`24/24 PASS`) and `renode/verify_openvela_phase4.py` (`17/17 PASS`, `62/62` across all 4 phases).
+> **Scope note**: On-board `FlexCAN0` bidirectional CAN frame exchange requires an external CAN bus transceiver/peer on **`J21`** (`CANH`/`CANL`); controller bring-up, `UP -> DOWN -> UP` register lifecycle, and `SIOCGCANBITRATE`/`SIOCSCANBITRATE` + `CTRL1` register programming are verified on physical silicon, while full multi-frame bidirectional Standard/Extended/RTR/exhaustion/saturation/freeze-rollback/direct-recovery/R5-01 poll notification CAN bus exchange and `TPM0` register/pinmux/D13-isolation assertions are verified deterministically in `renode/verify_openvela_phase3.py` (`24/24 PASS`) and `renode/verify_openvela_phase4.py` (`17/17 PASS`).
+
+## Phase 4A.2 ISO CAN-FD Real-Silicon Qualification (`frdm-mcxw72:canfd`)
+
+- **Firmware Artifact**: `out/frdm_mcxw72_canfd/nuttx.bin` (`326,564` bytes, SHA-256 `02db432b1b2bc9a508b0a6b29e221128c65d53de5a0331958c42dd581ce72704`), flashed via hardened MCP `jlink_safe_flash` (`fpb_clear_verified=true`, `nbu_access_requested=false`).
+- **Normal Bus-Mode Register Readback (allowlisted J-Link)**:
+  - `MCR (0x4003B000) = 0x00830806` (`FDEN=1`, `MAXMB=6` -> `7 x 72B` MBs in 512 B MB RAM, `IRMQ=1`, `SRXDIS=1`)
+  - `CTRL1 (0x4003B004) = 0x05630005` (`LPB=0`, `PRESDIV=5`)
+  - `CTRL2 (0x4003B034) = 0x00031000` (`ISOCANFDEN=1`, `EACEN=1`, `RRS=1`)
+  - `CBT (0x4003B050) = 0x80A11483` (`BTF=1`, `500 kbps @ 75% SP`)
+  - `FDCTRL (0x4003BC00) = 0x80039200` (`FDRATE=1`, `MBDSR0=3` 64 B, `TDCEN=1`, `TDCOFF=18`)
+  - `FDCBT (0x4003BC04) = 0x00111442` (`FPRESDIV=1`, `2000 kbps @ 75% SP`)
+- **Dual Nominal + Data Bitrate IOCTL**: `500/2000` default -> `EBUSY (16)` while UP -> `EINVAL (22)` on `1000/500` (`data < arbi`) & `500/3000` (unsupported) -> `500/4000` OK -> restore `500/2000`.
+- **Internal Hardware Loopback 64-Byte Datapath (`canctl loopback 1`, `CTRL1=0x05631005 LPB=1`, `FDCTRL=0x80030000 TDCEN=0`)**:
+  - `canctl fdtest loopback`: **ALL 16 legal ISO CAN-FD lengths (`0..8, 12, 16, 20, 24, 32, 48, 64` B, Std + Ext, BRS ON + OFF)** passed (`ALL16_LENGTHS failed=0`), Classic CAN coexistence (`0x350`) passed (`CLASSIC_COEX OK`), illegal FD-RTR (`0x360`) rejected (`FD_RTR_REJECT OK`), zero IOB leaks (`free = 199,720 B / 210,272 B`).
+- **Qualification Tier Note**: External-bus electrical CAN-FD qualification on **`J21`** (at 2–4 Mbps across physical `TJA1462AT` transceiver + wiring) is **explicitly deferred** until a second physical CAN-FD peer is connected; full external-peer CAN-FD verification (zero loopback) passes `9/9` in `renode/verify_openvela_phase4_canfd.py` (`71/71` across all 5 Renode suites).

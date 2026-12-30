@@ -54,6 +54,14 @@ config MCXW72_FLEXCAN0_LOOPBACK
 	default n
 	depends on MCXW72_FLEXCAN0
 
+config MCXW72_FLEXCAN0_CANFD
+	bool "Enable FlexCAN0 ISO CAN-FD (64-byte payloads with BRS, 7 MBs in 512B RAM)"
+	default n
+	depends on MCXW72_FLEXCAN0
+	select NET_CAN_HAVE_CANFD
+	select NET_CAN_CANFD
+	select NET_CAN_EXTID
+
 config MCXW72_LPTMR0
 	bool "LPTMR0 (32.768 kHz Low-Power Timer /dev/timer0)"
 	default n

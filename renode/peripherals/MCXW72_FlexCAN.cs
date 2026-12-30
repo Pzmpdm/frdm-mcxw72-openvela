@@ -8,18 +8,16 @@ using Antmicro.Renode.Peripherals.Bus;
 namespace Antmicro.Renode.Peripherals.CAN
 {
     // Hardware-accurate NXP MCXW727C FlexCAN0 peripheral model for Renode.
-    // Implements MCR/CTRL1/CTRL2/TIMER/RXMGMASK/RX14MASK/RX15MASK/IMASK1/IFLAG1,
-    // 32 Classic CAN Message Buffers (0x080..0x27F), and individual RXIMR0..31 (0x880..0x8FF).
-    // Supports:
-    //   - Faithful RX MB writeback of IDE, RTR, DLC, STD/EXT ID, TIMESTAMP, DATA
-    //   - Hardware-accurate RTR TX->RX_EMPTY mailbox transition + same-ID Data response delivery
-    //   - Optional TxHold / FlushPendingTx() for deterministic TX mailbox saturation testing
+    // Implements MCR/CTRL1/CTRL2/CBT/FDCTRL/FDCBT/TIMER/RXMGMASK/RX14MASK/RX15MASK/
+    // IMASK1/IFLAG1, 512-byte MB RAM (0x080..0x27F) supporting both Classic CAN
+    // (32 x 16B MBs) and ISO CAN-FD (MBDSR0=0..3 -> 16/24/40/72B MBs; 7 x 72B MBs
+    // at MBDSR0=3 matching PERI_CAN.h), and individual RXIMR0..31 (0x880..0x8FF).
     public class MCXW72_FlexCAN : ICAN, IDoubleWordPeripheral, IKnownSize
     {
         public MCXW72_FlexCAN()
         {
             IRQ = new GPIO();
-            mbRam = new uint[MaxMessageBuffers * 4];
+            mbRam = new uint[MbRamWords];
             rximr = new uint[MaxMessageBuffers];
             pendingTx = new Queue<int>();
             Reset();
@@ -32,16 +30,46 @@ namespace Antmicro.Renode.Peripherals.CAN
         public bool FailFreezeExit { get; set; }
         public event Action<CANMessageFrame> FrameSent;
 
+        private bool IsCanFdEnabled => (mcr & McrFden) != 0;
+
+        private int MbStrideWords
+        {
+            get
+            {
+                if (!IsCanFdEnabled)
+                {
+                    return 4; // 16 bytes
+                }
+                uint mbdsr0 = (fdctrl >> 16) & 0x3u;
+                switch (mbdsr0)
+                {
+                    case 0: return 4;   // 8B payload  -> 16B MB
+                    case 1: return 6;   // 16B payload -> 24B MB
+                    case 2: return 10;  // 32B payload -> 40B MB
+                    default: return 18; // 64B payload -> 72B MB (max 7 MBs in 512B RAM)
+                }
+            }
+        }
+
+        private int MbStrideBytes => MbStrideWords * 4;
+        private int MaxMbForGeometry => MbRamBytes / MbStrideBytes;
+        private int FirstTxMb => IsCanFdEnabled ? 4 : 8;
+
         public void FlushPendingTx()
         {
             TxHold = false;
+            int stride = MbStrideWords;
             while (pendingTx.Count > 0)
             {
                 int mbIdx = pendingTx.Dequeue();
-                uint code = (mbRam[mbIdx * 4] >> 24) & 0xFu;
-                if (IsNormalMode() && code == MbCodeTxData)
+                int baseIdx = mbIdx * stride;
+                if (baseIdx < MbRamWords)
                 {
-                    CompleteTransmitMailbox(mbIdx);
+                    uint code = (mbRam[baseIdx] >> 24) & 0xFu;
+                    if (IsNormalMode() && code == MbCodeTxData)
+                    {
+                        CompleteTransmitMailbox(mbIdx);
+                    }
                 }
             }
         }
@@ -53,9 +81,11 @@ namespace Antmicro.Renode.Peripherals.CAN
             get
             {
                 int count = 0;
-                for (int i = 8; i < 16; i++)
+                int stride = MbStrideWords;
+                int maxMb = Math.Min((int)(mcr & 0x7Fu) + 1, MaxMbForGeometry);
+                for (int i = FirstTxMb; i < maxMb; i++)
                 {
-                    uint code = (mbRam[i * 4] >> 24) & 0xFu;
+                    uint code = (mbRam[i * stride] >> 24) & 0xFu;
                     if (code == MbCodeRxEmpty)
                     {
                         count++;
@@ -93,7 +123,7 @@ namespace Antmicro.Renode.Peripherals.CAN
 
         public uint ReadDoubleWord(long offset)
         {
-            if (offset >= MbBaseOffset && offset < MbBaseOffset + (MaxMessageBuffers * 16))
+            if (offset >= MbBaseOffset && offset < MbBaseOffset + MbRamBytes)
             {
                 int wordIdx = (int)((offset - MbBaseOffset) / 4);
                 return mbRam[wordIdx];
@@ -126,14 +156,15 @@ namespace Antmicro.Renode.Peripherals.CAN
 
         public void WriteDoubleWord(long offset, uint value)
         {
-            if (offset >= MbBaseOffset && offset < MbBaseOffset + (MaxMessageBuffers * 16))
+            if (offset >= MbBaseOffset && offset < MbBaseOffset + MbRamBytes)
             {
                 int rel = (int)(offset - MbBaseOffset);
                 int wordIdx = rel / 4;
-                int mbIdx = rel / 16;
+                int strideBytes = MbStrideBytes;
+                int mbIdx = rel / strideBytes;
                 mbRam[wordIdx] = value;
 
-                if ((rel % 16) == 0 && IsNormalMode())
+                if ((rel % strideBytes) == 0 && mbIdx < MaxMbForGeometry && IsNormalMode())
                 {
                     uint code = (value >> 24) & 0xFu;
                     if (code == MbCodeTxData)
@@ -213,7 +244,13 @@ namespace Antmicro.Renode.Peripherals.CAN
                 return;
             }
 
-            int maxMb = Math.Min((int)(mcr & 0x7Fu) + 1, MaxMessageBuffers);
+            if (message.FDFormat && !IsCanFdEnabled)
+            {
+                return;
+            }
+
+            int stride = MbStrideWords;
+            int maxMb = Math.Min((int)(mcr & 0x7Fu) + 1, MaxMbForGeometry);
             bool irmq = (mcr & McrIrmq) != 0;
             bool eacen = (ctrl2 & Ctrl2Eacen) != 0;
 
@@ -221,13 +258,12 @@ namespace Antmicro.Renode.Peripherals.CAN
                 ? (message.Id & 0x1FFFFFFFu)
                 : ((message.Id & 0x7FFu) << 18);
 
-            // Pass 1: Deliver non-RTR remote Data responses into RTR-switched TX MBs (8..maxMb-1)
-            // honoring each mailbox's RXIMR acceptance mask, reproducing real FlexCAN RTR ownership.
-            if (!message.RemoteFrame)
+            // Pass 1: Deliver non-RTR Classic Data responses into RTR-switched TX MBs
+            if (!message.RemoteFrame && !message.FDFormat)
             {
-                for (int i = 8; i < maxMb; i++)
+                for (int i = FirstTxMb; i < maxMb; i++)
                 {
-                    int baseIdx = i * 4;
+                    int baseIdx = i * stride;
                     uint cs = mbRam[baseIdx];
                     uint code = (cs >> 24) & 0xFu;
                     if (code != MbCodeRxEmpty)
@@ -253,7 +289,7 @@ namespace Antmicro.Renode.Peripherals.CAN
             // Pass 2: Standard RX mailbox matching across 0..maxMb-1
             for (int i = 0; i < maxMb; i++)
             {
-                int baseIdx = i * 4;
+                int baseIdx = i * stride;
                 uint cs = mbRam[baseIdx];
                 uint code = (cs >> 24) & 0xFu;
                 if (code != MbCodeRxEmpty)
@@ -298,43 +334,75 @@ namespace Antmicro.Renode.Peripherals.CAN
             }
         }
 
+        private static uint LengthToDlc(int len, bool fd)
+        {
+            if (len <= 8) return (uint)Math.Max(len, 0);
+            if (!fd) return 8u;
+            if (len <= 12) return 9u;
+            if (len <= 16) return 10u;
+            if (len <= 20) return 11u;
+            if (len <= 24) return 12u;
+            if (len <= 32) return 13u;
+            if (len <= 48) return 14u;
+            return 15u;
+        }
+
+        private static int DlcToLength(uint dlc, bool fd)
+        {
+            int idx = (int)(dlc & 0xFu);
+            if (!fd) return Math.Min(idx, 8);
+            return DlcTable[idx];
+        }
+
         private void StoreReceivedFrame(int mbIdx, CANMessageFrame message, uint incomingIdWord)
         {
-            int baseIdx = mbIdx * 4;
-            int dlc = Math.Min(message.Data?.Length ?? 0, 8);
+            int stride = MbStrideWords;
+            int baseIdx = mbIdx * stride;
+            int maxDataBytes = (stride - 2) * 4;
+            int rawLen = message.Data?.Length ?? 0;
+            int copyLen = Math.Min(rawLen, maxDataBytes);
+            uint dlc = LengthToDlc(copyLen, message.FDFormat);
+
             uint newCs = (MbCodeRxFull << 24) |
-                         ((uint)dlc << 16) |
+                         ((dlc & 0xFu) << 16) |
                          ((++timerCounter) & 0xFFFFu);
+            if (message.FDFormat)
+            {
+                newCs |= MbCsEdl;
+                if (message.BitRateSwitch && ((fdctrl & FdCtrlFdRate) != 0))
+                {
+                    newCs |= MbCsBrs;
+                }
+            }
             if (message.ExtendedFormat)
             {
                 newCs |= MbCsIde | MbCsSrr;
             }
-            if (message.RemoteFrame)
+            if (message.RemoteFrame && !message.FDFormat)
             {
                 newCs |= MbCsRtr;
             }
 
-            uint w0 = 0;
-            uint w1 = 0;
-            if (message.Data != null)
+            int dataWords = stride - 2;
+            for (int w = 0; w < dataWords; w++)
             {
-                for (int b = 0; b < dlc; b++)
+                uint word = 0u;
+                if (message.Data != null)
                 {
-                    if (b < 4)
+                    for (int b = 0; b < 4; b++)
                     {
-                        w0 |= (uint)message.Data[b] << (24 - (b * 8));
-                    }
-                    else
-                    {
-                        w1 |= (uint)message.Data[b] << (24 - ((b - 4) * 8));
+                        int off = w * 4 + b;
+                        if (off < copyLen)
+                        {
+                            word |= (uint)message.Data[off] << (24 - b * 8);
+                        }
                     }
                 }
+                mbRam[baseIdx + 2 + w] = word;
             }
 
             mbRam[baseIdx + 0] = newCs;
             mbRam[baseIdx + 1] = incomingIdWord;
-            mbRam[baseIdx + 2] = w0;
-            mbRam[baseIdx + 3] = w1;
 
             SetIflag(mbIdx);
         }
@@ -345,6 +413,9 @@ namespace Antmicro.Renode.Peripherals.CAN
             {
                 ctrl1 = 0;
                 ctrl2 = 0;
+                cbt = 0;
+                fdctrl = 0;
+                fdcbt = 0;
                 rxmgmask = 0xFFFFFFFFu;
                 rx14mask = 0xFFFFFFFFu;
                 rx15mask = 0xFFFFFFFFu;
@@ -384,39 +455,50 @@ namespace Antmicro.Renode.Peripherals.CAN
 
         private void CompleteTransmitMailbox(int mbIdx)
         {
-            int baseIdx = mbIdx * 4;
+            int stride = MbStrideWords;
+            int baseIdx = mbIdx * stride;
             uint cs = mbRam[baseIdx + 0];
             uint idWord = mbRam[baseIdx + 1];
-            uint w0 = mbRam[baseIdx + 2];
-            uint w1 = mbRam[baseIdx + 3];
 
-            int dlc = (int)Math.Min((cs >> 16) & 0xFu, 8u);
+            bool edl = IsCanFdEnabled && ((cs & MbCsEdl) != 0);
+            bool brs = edl && ((cs & MbCsBrs) != 0) && ((fdctrl & FdCtrlFdRate) != 0);
             bool rtr = (cs & MbCsRtr) != 0;
             bool ide = (cs & MbCsIde) != 0;
-            uint id = ide ? (idWord & 0x1FFFFFFFu) : ((idWord >> 18) & 0x7FFu);
 
-            var data = new byte[dlc];
+            if (edl && rtr)
+            {
+                this.Log(LogLevel.Warning, "CAN_FLEX> Dropped illegal FD-RTR TX in MB{0}", mbIdx);
+                mbRam[baseIdx + 0] = (cs & ~(0xFu << 24)) | (MbCodeTxInactive << 24);
+                return;
+            }
+
+            uint dlc = (cs >> 16) & 0xFu;
+            int len = DlcToLength(dlc, edl);
+            int maxDataBytes = (stride - 2) * 4;
+            if (len > maxDataBytes)
+            {
+                len = maxDataBytes;
+            }
+
+            uint id = ide ? (idWord & 0x1FFFFFFFu) : ((idWord >> 18) & 0x7FFu);
+            var data = new byte[len];
             if (!rtr)
             {
-                for (int b = 0; b < dlc; b++)
+                for (int b = 0; b < len; b++)
                 {
-                    data[b] = b < 4
-                        ? (byte)((w0 >> (24 - (b * 8))) & 0xFFu)
-                        : (byte)((w1 >> (24 - ((b - 4) * 8))) & 0xFFu);
+                    uint word = mbRam[baseIdx + 2 + (b / 4)];
+                    data[b] = (byte)((word >> (24 - ((b % 4) * 8))) & 0xFFu);
                 }
             }
 
-            // Per NXP FlexCAN RM: transmitting a Remote Frame (RTR=1) switches the
-            // TX mailbox into RX_EMPTY (0x4) with matching ID/IDE (and RTR=0) to
-            // capture the remote Data response; normal Data TX transitions to TX_INACTIVE (0x8).
-            uint nextCode = rtr ? MbCodeRxEmpty : MbCodeTxInactive;
+            uint nextCode = (!edl && rtr) ? MbCodeRxEmpty : MbCodeTxInactive;
             uint nextCs = (cs & ~(0xFu << 24) & ~0xFFFFu & ~MbCsRtr) |
                           (nextCode << 24) |
                           ((++timerCounter) & 0xFFFFu);
             mbRam[baseIdx + 0] = nextCs;
             SetIflag(mbIdx);
 
-            var frame = new CANMessageFrame(id, data, ide, rtr, false, false);
+            var frame = new CANMessageFrame(id, data, ide, rtr, edl, brs);
             bool loopback = (ctrl1 & Ctrl1Lpb) != 0;
             bool srxdis = (mcr & McrSrxDis) != 0;
 
@@ -449,9 +531,12 @@ namespace Antmicro.Renode.Peripherals.CAN
         }
 
         private const int MaxMessageBuffers = 32;
+        private const int MbRamBytes = 512;
+        private const int MbRamWords = MbRamBytes / 4;
         private const int MbBaseOffset = 0x080;
         private const int RximrBaseOffset = 0x880;
 
+        private const uint McrFden    = 1u << 11;
         private const uint McrIrmq    = 1u << 16;
         private const uint McrSrxDis  = 1u << 17;
         private const uint McrLpmAck  = 1u << 20;
@@ -463,17 +548,25 @@ namespace Antmicro.Renode.Peripherals.CAN
         private const uint McrFrz     = 1u << 30;
         private const uint McrMdis    = 1u << 31;
 
-        private const uint Ctrl1Lpb   = 1u << 12;
-        private const uint Ctrl2Eacen = 1u << 16;
+        private const uint Ctrl1Lpb     = 1u << 12;
+        private const uint Ctrl2Eacen   = 1u << 16;
+        private const uint FdCtrlFdRate = 1u << 31;
 
         private const uint MbCsRtr    = 1u << 20;
         private const uint MbCsIde    = 1u << 21;
         private const uint MbCsSrr    = 1u << 22;
+        private const uint MbCsBrs    = 1u << 30;
+        private const uint MbCsEdl    = 1u << 31;
 
         private const uint MbCodeRxFull     = 0x2u;
         private const uint MbCodeRxEmpty    = 0x4u;
         private const uint MbCodeTxInactive = 0x8u;
         private const uint MbCodeTxData     = 0xCu;
+
+        private static readonly int[] DlcTable =
+        {
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64
+        };
 
         private readonly uint[] mbRam;
         private readonly uint[] rximr;

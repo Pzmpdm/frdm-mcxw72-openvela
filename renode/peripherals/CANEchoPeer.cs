@@ -58,9 +58,10 @@ namespace Antmicro.Renode.Peripherals.CAN
                 }
             }
 
-            this.Log(LogLevel.Info, "CAN_PEER> RX id=0x{0:X} ext={1} rtr={2} len={3} data={4}",
+            this.Log(LogLevel.Info, "CAN_PEER> RX id=0x{0:X} ext={1} rtr={2} len={3} data={4} fd={5} brs={6}",
                 message.Id, message.ExtendedFormat, message.RemoteFrame,
-                message.Data?.Length ?? 0, sb.ToString());
+                message.Data?.Length ?? 0, sb.ToString(),
+                message.FDFormat, message.BitRateSwitch);
 
             if (message.RemoteFrame)
             {
