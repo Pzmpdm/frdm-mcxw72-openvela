@@ -66,7 +66,7 @@ done
 从零适配与实机排错总结出的核心经验与安全工具链已直接沉淀在仓库内：
 
 - **可复用 Agent Skill**：[.agents/skills/frdm-mcxw72-openvela/SKILL.md](.agents/skills/frdm-mcxw72-openvela/SKILL.md)（含实机踩坑手册、硬件引脚与寄存器图、自动化验证指南）。
-- **加固型 MCP Server（`frdm-mcxw72`）**：[tools/frdm_mcxw72_mcp/README.md](tools/frdm_mcxw72_mcp/README.md) — 零第三方依赖 Python 3 stdio JSON-RPC 2.0 服务（`16/16` 主机单元测试，覆盖 MCP 与 RTC 恢复安全），提供 `repo_status`、`build_firmware`、`run_renode_suite`、`inspect_elf`、`jlink_probe_status`、`jlink_clear_fpb`、`jlink_read_mem`、`jlink_safe_flash`、`hardware_verify` 共 9 个安全工具。
+- **加固型 MCP Server（`frdm-mcxw72`）**：[tools/frdm_mcxw72_mcp/README.md](tools/frdm_mcxw72_mcp/README.md) — 零第三方依赖 Python 3 stdio JSON-RPC 2.0 服务（`17/17` 主机单元测试，覆盖 MCP 与 RTC 恢复安全），提供 `repo_status`、`build_firmware`、`run_renode_suite`、`inspect_elf`、`jlink_probe_status`、`jlink_clear_fpb`、`jlink_read_mem`、`jlink_safe_flash`、`hardware_verify` 共 9 个安全工具。
 
 ## 目录结构
 

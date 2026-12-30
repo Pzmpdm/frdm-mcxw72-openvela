@@ -36,7 +36,11 @@ hw = _load_verifier()
 class TestRtcPreflightAndRestoration(unittest.TestCase):
     def test_strict_parser_rejects_malformed_and_accepts_valid(self) -> None:
         self.assertEqual(
-            hw.parse_rtc_get_snapshot("p5ctl rtc get\nrtc0 epoch=1767225602 2026-01-01 00:00:02 set=1\nopenvela>"),
+            hw.parse_rtc_get_snapshot(
+                "openvela> \x1b[Kp5ctl rtc get\r\n"
+                "rtc0 epoch=1767225602 2026-01-01 00:00:02 set=1\r\n"
+                "openvela> \x1b[K\r\n"
+            ),
             (1767225602, 1),
         )
         self.assertEqual(
@@ -48,14 +52,17 @@ class TestRtcPreflightAndRestoration(unittest.TestCase):
         self.assertIsNone(hw.parse_rtc_get_snapshot("rtc0 epoch=123 set=1"))
         self.assertIsNone(hw.parse_rtc_get_snapshot("rtc0 epoch=123 1970-01-01 00:02:03 set=2"))
         self.assertIsNone(hw.parse_rtc_get_snapshot(""))
-        # Mixed valid + malformed/ambiguous candidate lines MUST be rejected (R3-M01)
+        # Mixed valid + malformed/error/unexpected lines MUST be rejected fail-closed (R3-M01, R6-M01)
         mixed_samples = [
             "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\nrtc0 epoch=0 1970-01-01 00:00:00 set=2\n",
             "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\nrtc0 epoch=123x 1970-01-01 00:02:03 set=1\n",
             "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\np5ctl rtc get ERROR: errno=110\n",
+            "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\np5ctl rtc open ERROR: errno=16\n",
+            "p5ctl rtc open ERROR: errno=16\nrtc0 epoch=1002 1970-01-01 00:16:42 set=1\n",
             "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\nepoch=\n",
             "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\nepoch= 123\n",
             "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\nepoch=-1\n",
+            "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\nnsh: p5ctl: command not found\n",
         ]
         for sample in mixed_samples:
             with self.subTest(sample=sample):
@@ -77,6 +84,14 @@ class TestRtcPreflightAndRestoration(unittest.TestCase):
             ("mixed_valid_and_error", (1000, 1), hw.parse_rtc_get_snapshot(
                 "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
                 "p5ctl rtc get ERROR: errno=110\n"
+            )),
+            ("mixed_valid_and_open_error", (1000, 1), hw.parse_rtc_get_snapshot(
+                "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
+                "p5ctl rtc open ERROR: errno=16\n"
+            )),
+            ("mixed_open_error_then_valid", (1000, 1), hw.parse_rtc_get_snapshot(
+                "p5ctl rtc open ERROR: errno=16\n"
+                "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
             )),
             ("mixed_valid_and_empty_epoch", (1000, 1), hw.parse_rtc_get_snapshot(
                 "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
@@ -194,6 +209,43 @@ class TestRtcPreflightAndRestoration(unittest.TestCase):
             )
         self.assertIn("restoration readback verification failed", str(ctx.exception))
         self.assertIsInstance(ctx.exception.__cause__, IOError)
+
+    def test_restoration_readback_rejects_mixed_open_error(self) -> None:
+        cmds: list[str] = []
+        now = [100.0]
+
+        def run_fn(cmd: str, _w: float = 0.5) -> str:
+            cmds.append(cmd)
+            if cmd == "p5ctl rtc set 1767225600":
+                return "p5ctl rtc set OK epoch=1767225600"
+            if cmd == "p5ctl rtc alarm 2":
+                now[0] += 5.0
+                return (
+                    "p5ctl rtc alarm OK: reltime=0 rejected EINVAL\n"
+                    "p5ctl rtc alarm OK: cancel succeeded\n"
+                    "p5ctl rtc alarm OK: fired=1 wait_ms=1750\n"
+                    "p5ctl rtc alarm SUMMARY: failed=0"
+                )
+            if cmd == "p5ctl rtc get" and len(cmds) == 3:
+                return "rtc0 epoch=1767225604 2026-01-01 00:00:04 set=1"
+            if cmd == "p5ctl rtc set 1767226005":
+                return "p5ctl rtc set OK epoch=1767226005"
+            if cmd == "p5ctl rtc get":
+                return (
+                    "rtc0 epoch=1767226005 2026-01-01 00:06:45 set=1\n"
+                    "p5ctl rtc open ERROR: errno=16\n"
+                )
+            raise AssertionError(f"unexpected cmd: {cmd}")
+
+        ok, info = hw.run_optin_rtc_write_test(
+            run_fn,
+            lambda: now[0],
+            (1767226000, 1),
+            (1767226002, 1),
+            100.0,
+        )
+        self.assertFalse(ok)
+        self.assertFalse(info["restore_verified"])
 
 
 if __name__ == "__main__":

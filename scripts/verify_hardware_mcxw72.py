@@ -40,38 +40,40 @@ RTC_INT32_MAX = 0x7FFFFFFF
 RTC_RESTORE_HEADROOM_S = 300
 RTC_MAX_RESTORABLE_EPOCH = RTC_INT32_MAX - RTC_RESTORE_HEADROOM_S
 
-_RTC_CANDIDATE_RE = re.compile(
-    r"\b(?:rtc0\b|epoch\s*=|p5ctl\s+rtc\s+get\s+ERROR\b)",
-    re.IGNORECASE,
-)
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_RTC_BENIGN_LINE_RE = re.compile(r"^(?:openvela>\s*)*(?:p5ctl rtc get)?$")
 _RTC_SNAPSHOT_RE = re.compile(
-    r"^\s*rtc0 epoch=(\d+) (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) set=([01])\s*$"
+    r"^rtc0 epoch=(\d+) (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) set=([01])$"
 )
 
 
 def parse_rtc_get_snapshot(text: str) -> tuple[int, int] | None:
-    """Strictly parse a single complete `p5ctl rtc get` line.
+    """Strictly fail-closed parser for `p5ctl rtc get` console output.
 
-    First counts ALL candidate RTC response lines (any line mentioning `rtc0`,
-    `epoch=`, or a `p5ctl rtc get ERROR`) and rejects ambiguous/mixed responses
-    unless there is EXACTLY ONE candidate line, then strictly validates that
-    sole candidate against the complete snapshot grammar.
+    Uses an explicit allowlist: after stripping ANSI CSI sequences, every
+    non-empty line MUST be either a benign shell echo/prompt (`openvela>` /
+    `p5ctl rtc get`) or a complete snapshot line. Any unexpected or error line
+    (including `p5ctl rtc open ERROR`, `p5ctl rtc get ERROR`, malformed
+    `epoch=` fragments, or extra snapshots) immediately returns `None`.
     """
-    candidates = [
-        line for line in (text or "").splitlines()
-        if _RTC_CANDIDATE_RE.search(line)
-    ]
-    if len(candidates) != 1:
+    snapshots: list[tuple[int, int]] = []
+    for raw_line in (text or "").splitlines():
+        line = _ANSI_CSI_RE.sub("", raw_line).strip()
+        if not line or _RTC_BENIGN_LINE_RE.match(line):
+            continue
+        m = _RTC_SNAPSHOT_RE.match(line)
+        if not m:
+            return None
+        ep_str, _date_s, _time_s, set_str = m.groups()
+        ep = int(ep_str)
+        set_flag = int(set_str)
+        if ep < 0 or ep > 0xFFFFFFFF:
+            return None
+        snapshots.append((ep, set_flag))
+
+    if len(snapshots) != 1:
         return None
-    m = _RTC_SNAPSHOT_RE.match(candidates[0])
-    if not m:
-        return None
-    ep_str, _date_s, _time_s, set_str = m.groups()
-    ep = int(ep_str)
-    set_flag = int(set_str)
-    if ep < 0 or ep > 0xFFFFFFFF:
-        return None
-    return ep, set_flag
+    return snapshots[0]
 
 
 def run_optin_rtc_write_test(
