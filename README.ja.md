@@ -64,7 +64,7 @@ done
 ## エージェント Skill & MCP サーバ
 
 - **再利用可能 Skill**: [.agents/skills/frdm-mcxw72-openvela/SKILL.md](.agents/skills/frdm-mcxw72-openvela/SKILL.md)
-- **安全ガード付き MCP サーバ (`frdm-mcxw72`)**: [tools/frdm_mcxw72_mcp/README.md](tools/frdm_mcxw72_mcp/README.md) — 標準ライブラリのみの Python 3 stdio JSON-RPC 2.0 サーバ（`11/11` 単体テスト合格）。
+- **安全ガード付き MCP サーバ (`frdm-mcxw72`)**: [tools/frdm_mcxw72_mcp/README.md](tools/frdm_mcxw72_mcp/README.md) — 標準ライブラリのみの Python 3 stdio JSON-RPC 2.0 サーバ（`16/16` ホスト単体テスト合格）。
 
 ## ディレクトリ構成
 

@@ -44,7 +44,7 @@ Example local registration paths (adjust for your workstation): `~/.local/share/
 echo '{}' | ~/.local/bin/agent-tools call frdm-mcxw72 repo_status
 echo '{"phase":"all"}' | ~/.local/bin/agent-tools call frdm-mcxw72 run_renode_suite
 
-# Host-only MCP security/regression unit tests (11 tests, no board required)
+# Host-only MCP & RTC verifier safety unit tests (16 tests, no board required)
 python3 -m unittest discover -s tools/frdm_mcxw72_mcp/tests -v
 
 # Hardware tools (only when server started with --enable-hardware; use your probe serial)

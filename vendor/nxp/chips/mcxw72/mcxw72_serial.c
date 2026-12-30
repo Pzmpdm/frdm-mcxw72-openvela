@@ -203,8 +203,9 @@ static int mcxw72_lpuart_calc_baud(uint32_t baud, uint32_t *out_baud_reg)
               continue;
             }
 
-          /* Because 40 * num <= prod and prod <= 1.025 * 96e6 < 1e8,
-           * num < 2.5e6, so num * best_den < 2.5e14 << UINT64_MAX.
+          /* Because 40 * |clk - prod| <= prod => prod <= (40/39) * clk
+           * (~98,461,538.46 < 1e8) and num <= prod / 40 < 2.5e6,
+           * num * best_den < 2.5e14 << UINT64_MAX.
            */
 
           if (!found || (num * best_den < best_num * prod))

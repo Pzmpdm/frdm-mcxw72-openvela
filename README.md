@@ -66,7 +66,7 @@ done
 Real-silicon debugging lessons and verification workflows are packaged directly in this repository:
 
 - **Reusable Agent Skill**: [.agents/skills/frdm-mcxw72-openvela/SKILL.md](.agents/skills/frdm-mcxw72-openvela/SKILL.md) (progressive-disclosure references for silicon errata, hardware map, and verification).
-- **Hardened MCP Server (`frdm-mcxw72`)**: [tools/frdm_mcxw72_mcp/README.md](tools/frdm_mcxw72_mcp/README.md) — zero-dependency Python 3 stdio JSON-RPC 2.0 server (`11/11` unit tests) exposing `repo_status`, `build_firmware`, `run_renode_suite`, `inspect_elf`, `jlink_probe_status`, `jlink_clear_fpb`, `jlink_read_mem`, `jlink_safe_flash`, and `hardware_verify`.
+- **Hardened MCP Server (`frdm-mcxw72`)**: [tools/frdm_mcxw72_mcp/README.md](tools/frdm_mcxw72_mcp/README.md) — zero-dependency Python 3 stdio JSON-RPC 2.0 server (`16/16` host unit tests covering MCP & RTC safety) exposing `repo_status`, `build_firmware`, `run_renode_suite`, `inspect_elf`, `jlink_probe_status`, `jlink_clear_fpb`, `jlink_read_mem`, `jlink_safe_flash`, and `hardware_verify`.
 
 ## Directory Layout
 

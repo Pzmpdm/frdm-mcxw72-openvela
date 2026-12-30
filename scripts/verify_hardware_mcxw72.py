@@ -36,6 +36,138 @@ except ImportError:
     sys.exit(2)
 
 
+RTC_INT32_MAX = 0x7FFFFFFF
+RTC_RESTORE_HEADROOM_S = 300
+RTC_MAX_RESTORABLE_EPOCH = RTC_INT32_MAX - RTC_RESTORE_HEADROOM_S
+
+_RTC_SNAPSHOT_RE = re.compile(
+    r"(?m)^\s*rtc0 epoch=(\d+) (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) set=([01])\s*$"
+)
+
+
+def parse_rtc_get_snapshot(text: str) -> tuple[int, int] | None:
+    """Strictly parse a single complete `p5ctl rtc get` line.
+
+    Rejects malformed tokens (e.g. `epoch=123x`), missing date/time fields,
+    non-binary `set` values, or ambiguous multi-line responses.
+    """
+    matches = _RTC_SNAPSHOT_RE.findall(text or "")
+    if len(matches) != 1:
+        return None
+    ep_str, _date_s, _time_s, set_str = matches[0]
+    ep = int(ep_str)
+    set_flag = int(set_str)
+    if ep < 0 or ep > 0xFFFFFFFF:
+        return None
+    return ep, set_flag
+
+
+def run_optin_rtc_write_test(
+    run_fn,
+    monotonic_fn,
+    snap1: tuple[int, int] | None,
+    snap2: tuple[int, int] | None,
+    t_rtc_start: float,
+) -> tuple[bool, dict]:
+    """Execute opt-in destructive RTC set/alarm test with strict preflight and
+    mandatory restoration + readback verification inside `finally`.
+
+    Refuses any mutation unless BOTH pre-test snapshots are strictly parsed,
+    initialized (`set == 1`), monotonically consistent, and have >= 300 s of
+    signed 32-bit `time_t` restoration headroom (`<= INT32_MAX - 300`).
+    """
+    info: dict = {
+        "preflight_ok": False,
+        "mutated": False,
+        "restore_verified": False,
+        "restored_target": 0,
+        "restore_error": "",
+        "out_set": "",
+        "out_alarm": "",
+        "out_after": "",
+        "out_restore": "",
+        "out_restore_rb": "",
+    }
+
+    if snap1 is None or snap2 is None:
+        info["restore_error"] = f"missing/malformed pre-test RTC snapshot (snap1={snap1}, snap2={snap2})"
+        return False, info
+
+    ep1, set1 = snap1
+    ep2, set2 = snap2
+    if set1 != 1 or set2 != 1 or ep1 <= 0 or ep2 <= 0:
+        info["restore_error"] = f"unrestorable uninitialized RTC state (snap1={snap1}, snap2={snap2})"
+        return False, info
+
+    if ep2 < ep1 + 1 or (ep2 - ep1) > 15:
+        info["restore_error"] = f"inconsistent pre-test RTC progression ({ep1} -> {ep2})"
+        return False, info
+
+    if ep1 > RTC_MAX_RESTORABLE_EPOCH or ep2 > RTC_MAX_RESTORABLE_EPOCH:
+        info["restore_error"] = (
+            f"insufficient signed 32-bit time_t headroom for restoration "
+            f"(ep1={ep1}, ep2={ep2}, max={RTC_MAX_RESTORABLE_EPOCH})"
+        )
+        return False, info
+
+    info["preflight_ok"] = True
+    caught_exc: BaseException | None = None
+    try:
+        info["mutated"] = True
+        info["out_set"] = run_fn("p5ctl rtc set 1767225600", 0.5)
+        info["out_alarm"] = run_fn("p5ctl rtc alarm 2", 3.5)
+        info["out_after"] = run_fn("p5ctl rtc get", 0.5)
+    except BaseException as exc:
+        caught_exc = exc
+        raise
+    finally:
+        elapsed = max(1, int(round(monotonic_fn() - t_rtc_start)))
+        restored_target = ep1 + elapsed
+        info["restored_target"] = restored_target
+        restore_ok = False
+        restore_err = ""
+
+        if restored_target <= 0 or restored_target > RTC_INT32_MAX:
+            restore_err = f"computed restoration epoch {restored_target} exceeds signed 32-bit time_t"
+        else:
+            try:
+                info["out_restore"] = run_fn(f"p5ctl rtc set {restored_target}", 0.5)
+                info["out_restore_rb"] = run_fn("p5ctl rtc get", 0.5)
+                rb = parse_rtc_get_snapshot(info["out_restore_rb"])
+                set_ack = f"p5ctl rtc set OK epoch={restored_target}" in info["out_restore"]
+                if set_ack and rb is not None and rb[1] == 1 and (restored_target <= rb[0] <= restored_target + 5):
+                    restore_ok = True
+                else:
+                    restore_err = (
+                        f"RTC restoration readback verification failed "
+                        f"(target={restored_target}, set_ack={set_ack}, readback={rb})"
+                    )
+            except BaseException as r_exc:
+                restore_err = f"RTC restoration raised {type(r_exc).__name__}: {r_exc}"
+
+        info["restore_verified"] = restore_ok
+        info["restore_error"] = restore_err
+
+        if not restore_ok:
+            print(f"ERROR: {restore_err}", file=sys.stderr)
+            if caught_exc is not None:
+                raise RuntimeError(
+                    f"{restore_err} (while unwinding {type(caught_exc).__name__}: {caught_exc})"
+                ) from caught_exc
+
+    snap_after = parse_rtc_get_snapshot(info["out_after"])
+    ok = (
+        info["restore_verified"] and
+        ("p5ctl rtc set OK epoch=1767225600" in info["out_set"]) and
+        ("reltime=0 rejected EINVAL" in info["out_alarm"]) and
+        ("cancel succeeded" in info["out_alarm"]) and
+        ("fired=1" in info["out_alarm"]) and
+        ("p5ctl rtc alarm SUMMARY: failed=0" in info["out_alarm"]) and
+        (snap_after is not None and snap_after[1] == 1 and 1767225602 <= snap_after[0] <= 1767225609)
+    )
+    return ok, info
+
+
 def find_default_port() -> str:
     ports = sorted(glob.glob("/dev/cu.usbmodem*"))
     return ports[0] if ports else ""
@@ -107,13 +239,8 @@ def main() -> int:
         transcript.append(f"### CMD: {cmd}\n{out.strip()}\n")
         return out
 
-    out_rtc_set = ""
-    out_rtc_alarm = ""
-    out_rtc_after = ""
-    out_rtc_restore = ""
-    out_rtc_restore_rb = ""
-    rtc_write_preflight_ok = True
-    rtc_restored_target = 0
+    rtc_write_ok = True
+    rtc_write_info: dict = {}
 
     with serial.Serial(args.port, args.baud, timeout=0.2) as ser:
         # Wake prompt cleanly
@@ -169,31 +296,19 @@ def main() -> int:
         # Non-destructive RTC monotonic check (preserves retained VBAT time & active alarms)
         out_rtc_t1 = run("p5ctl rtc get", 0.5)
         t_rtc_start = time.monotonic()
-        m_orig = re.search(r"rtc0 epoch=(\d+).*set=(\d+)", out_rtc_t1)
-        orig_epoch = int(m_orig.group(1)) if m_orig else -1
-        orig_set = int(m_orig.group(2)) if m_orig else -1
+        snap1 = parse_rtc_get_snapshot(out_rtc_t1)
         time.sleep(1.3)
         out_rtc_t2 = run("p5ctl rtc get", 0.5)
+        snap2 = parse_rtc_get_snapshot(out_rtc_t2)
 
         if args.test_rtc_write:
-            # R2-M01: Refuse destructive RTC testing unless we have a valid,
-            # restorable initialized snapshot (set==1 and epoch>0). Cold set==0
-            # state cannot be restored via RTC_SET_TIME without CR.SWR.
-            if orig_set != 1 or orig_epoch <= 0:
-                rtc_write_preflight_ok = False
+            rtc_write_ok, rtc_write_info = run_optin_rtc_write_test(
+                run, time.monotonic, snap1, snap2, t_rtc_start
+            )
+            if not rtc_write_info.get("preflight_ok"):
                 transcript.append(
-                    f"### RTC WRITE ABORTED: unrestorable pre-test snapshot "
-                    f"(orig_epoch={orig_epoch}, orig_set={orig_set}); zero mutation issued\n"
+                    f"### RTC WRITE ABORTED: {rtc_write_info.get('restore_error')}; zero mutation issued\n"
                 )
-            else:
-                try:
-                    out_rtc_set = run("p5ctl rtc set 1767225600", 0.5)
-                    out_rtc_alarm = run("p5ctl rtc alarm 2", 3.5)
-                    out_rtc_after = run("p5ctl rtc get", 0.5)
-                finally:
-                    rtc_restored_target = orig_epoch + max(1, int(round(time.monotonic() - t_rtc_start)))
-                    out_rtc_restore = run(f"p5ctl rtc set {rtc_restored_target}", 0.5)
-                    out_rtc_restore_rb = run("p5ctl rtc get", 0.5)
 
         out_free = run("free", 0.6)
         time.sleep(1.0)
@@ -227,36 +342,14 @@ def main() -> int:
         ("p5ctl timers SUMMARY: failed=0" in out_p5_timers)
     )
 
-    m_r1 = re.search(r"rtc0 epoch=(\d+).*set=(\d+)", out_rtc_t1)
-    m_r2 = re.search(r"rtc0 epoch=(\d+).*set=(\d+)", out_rtc_t2)
-    r_ep1 = int(m_r1.group(1)) if m_r1 else -1
-    r_set1 = int(m_r1.group(2)) if m_r1 else -1
-    r_ep2 = int(m_r2.group(1)) if m_r2 else -1
-    r_set2 = int(m_r2.group(2)) if m_r2 else -1
+    r_ep1, r_set1 = snap1 if snap1 is not None else (-1, -1)
+    r_ep2, r_set2 = snap2 if snap2 is not None else (-1, -1)
     # If RTC was previously set (set=1), verify monotonic ticking; if cold
     # uninitialized (set=0), verify non-destructive read without mutating VBAT.
     rtc_ok = ((r_set1 == 1 and r_set2 == 1 and r_ep2 >= r_ep1 + 1) or
               (r_set1 == 0 and r_set2 == 0 and r_ep1 == 0 and r_ep2 == 0))
     if args.test_rtc_write:
-        m_rb = re.search(r"rtc0 epoch=(\d+).*set=(\d+)", out_rtc_restore_rb)
-        rb_ep = int(m_rb.group(1)) if m_rb else -1
-        rb_set = int(m_rb.group(2)) if m_rb else -1
-        restore_verified = (
-            (f"p5ctl rtc set OK epoch={rtc_restored_target}" in out_rtc_restore) and
-            (rb_set == 1) and
-            (rtc_restored_target <= rb_ep <= rtc_restored_target + 5)
-        )
-        rtc_ok = (
-            rtc_write_preflight_ok and
-            rtc_ok and
-            ("p5ctl rtc set OK epoch=1767225600" in out_rtc_set) and
-            ("reltime=0 rejected EINVAL" in out_rtc_alarm) and
-            ("cancel succeeded" in out_rtc_alarm) and
-            ("fired=1" in out_rtc_alarm) and
-            ("p5ctl rtc alarm SUMMARY: failed=0" in out_rtc_alarm) and
-            bool(re.search(r"rtc0 epoch=176722560[2-9]", out_rtc_after)) and
-            restore_verified
-        )
+        rtc_ok = rtc_ok and rtc_write_ok
 
     m_free = re.search(r"\b(\d+)\s+(\d+)\s+(\d+)\s+\d+\s+\d+\s+\d+\s+\d+\s+Umem", out_free)
     free_bytes = int(m_free.group(3)) if m_free else 0
