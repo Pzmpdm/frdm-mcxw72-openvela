@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include <nuttx/arch.h>
+#include <nuttx/board.h>
 #include <nuttx/init.h>
 #include <arch/board/board.h>
 
@@ -21,10 +22,11 @@ void __start(void)
 {
   const uint32_t *src;
   uint32_t *dest;
+  int clk_ret;
 
   /* Configure system clocks & disable watchdogs before RAM init */
 
-  mcxw72_clock_init();
+  clk_ret = mcxw72_clock_init();
 
   /* Clear .bss */
 
@@ -39,6 +41,19 @@ void __start(void)
        dest < (uint32_t *)_edata; )
     {
       *dest++ = *src++;
+    }
+
+  /* Halt with panic LED if SCG0 clock bringup timed out */
+
+  if (clk_ret < 0)
+    {
+#ifdef CONFIG_ARCH_LEDS
+      board_autoled_on(LED_PANIC);
+#endif
+      for (; ; )
+        {
+          __asm__ volatile("wfi");
+        }
     }
 
 #ifdef CONFIG_ARCH_FPU

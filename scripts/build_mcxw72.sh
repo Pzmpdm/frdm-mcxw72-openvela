@@ -4,6 +4,16 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="${1:-nsh}"
 ACTION="${2:-build}"
+
+case "$CONFIG" in
+  nsh|sensor)
+    ;;
+  *)
+    echo "Error: Invalid config '$CONFIG'. Allowed configs: nsh, sensor" >&2
+    exit 1
+    ;;
+esac
+
 BUILD_DIR="$ROOT/out/frdm_mcxw72_${CONFIG}"
 BOARD_CONFIG="../vendor/nxp/boards/mcxw72/frdm-mcxw72/configs/${CONFIG}"
 
@@ -11,7 +21,7 @@ export PATH="$ROOT/prebuilts/build-tools/darwin-aarch64/bin:$ROOT/.venv/bin:/App
 
 case "$ACTION" in
   clean|distclean)
-    rm -rf "$BUILD_DIR"
+    rm -rf -- "$BUILD_DIR"
     echo "Cleaned $BUILD_DIR"
     exit 0
     ;;

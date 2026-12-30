@@ -6,16 +6,10 @@ Implemented cleanly out-of-tree under `vendor/nxp/` using openvela's `CONFIG_ARC
 
 ## Progress
 
-- [x] **Phase 0**: Minimal shallow-clone openvela bootstrap (~600 MB), macOS CMake+Ninja toolchain, safe `blhost` flashing script (dynamically aligns 8 KB erase region and strictly preserves NBU radio firmware at `0x48800000`).
+- [x] **Phase 0**: Minimal shallow-clone openvela bootstrap (~600 MB), macOS CMake+Ninja toolchain, hardened `blhost` flashing script (rejects symlinks, snapshots firmware, checks 2 MiB CM33 boundary, preserves NBU radio firmware at `0x48800000`, byte-for-byte readback verify).
 - [x] **Phase 1**: MCXW727C chip bring-up (`SCG0` 96 MHz FIRC, `MRCC0`, 78 external IRQs, SysTick, interrupt-driven `LPUART1` console) + `frdm-mcxw72:nsh` verified in Renode.
-- [x] **Phase 2A**: `PORT` + `RGPIO` (D13 RGB LED / D14 / SW2–SW4 via `/dev/userleds` & `/dev/buttons`), `LPSPI1` + `MX25R6435F` 8 MB SPI NOR Flash MTD (`/dev/mtd0`) + **LittleFS** auto-mount at `/data`.
-- [x] **Phase 2B**: `LPI2C1` (`/dev/i2c1`) + `FXLS8964AF` accelerometer/temperature driver integrated with **openvela uORB** (`/dev/uorb/sensor_accel0`), plus `LPADC0` + `VREF0` ambient light sensor (`ALS-PT19`, `/dev/uorb/sensor_light0`).
-
-## Resource Footprint (`sensor` full Phase 2 config)
-
-- **Flash**: `244,256 B / 2 MB` (`11.65%`)
-- **Static SRAM**: `10,760 B / 232 KB` (`4.53%`)
-- **Runtime Free Heap**: `~212 KB` available in NSH
+- [x] **Phase 2A**: `PORT` + `RGPIO` (D13 RGB LED / D14 / SW2–SW4 with real RGPIO edge IRQs via `/dev/userleds` & `/dev/buttons`), `LPSPI1` + `MX25R6435F` 8 MB SPI NOR Flash MTD (`/dev/mtd0`) + **LittleFS** safe auto-mount at `/data` (never auto-formats on boot by default).
+- [x] **Phase 2B**: `LPI2C1` (`/dev/i2c1`) + `FXLS8964AF` accelerometer/temperature driver integrated with **openvela uORB** (`/dev/uorb/sensor_accel0`), plus `LPADC0` (offset + gain calibration) + `VREF0` ambient light sensor (`ALS-PT19`, `/dev/uorb/sensor_light0`).
 
 ## Quick Start
 
@@ -31,8 +25,18 @@ Implemented cleanly out-of-tree under `vendor/nxp/` using openvela's `CONFIG_ARC
 python3 renode/verify_openvela_phase1.py
 python3 renode/verify_openvela_phase2.py
 
-# 4. Safe flash to FRDM-MCXW72 via MCU-Link (preserves NBU @ 0x48800000)
+# 4. Safe flash to FRDM-MCXW72 via MCU-Link (preserves NBU @ 0x48800000, readback verified)
 ./scripts/flash_mcxw72.sh out/frdm_mcxw72_sensor/nuttx.bin
+```
+
+## First-Time LittleFS Initialization (Safe by Default)
+
+On boot, `frdm_mcxw72_bringup()` attempts a non-destructive mount of `/dev/mtd0` at `/data` and preserves existing flash contents if unformatted. For a brand-new or blank SPI Flash, format explicitly once from NSH:
+
+```text
+openvela> mount -t littlefs -o forceformat /dev/mtd0 /data
+openvela> echo hello > /data/test.txt
+openvela> cat /data/test.txt
 ```
 
 ## Verified NSH Commands (`sensor` config)
@@ -40,9 +44,6 @@ python3 renode/verify_openvela_phase2.py
 ```text
 openvela> ls /dev/uorb
 sensor_accel0  sensor_light0
-openvela> mount
-  /data type littlefs
-  /proc type procfs
 openvela> i2c dev -b 1 0x18 0x1a
 openvela> uorb_listener -n 1 sensor_accel0
 openvela> uorb_listener -n 1 sensor_light0
@@ -53,4 +54,4 @@ openvela> uorb_listener -n 1 sensor_light0
 - `vendor/nxp/chips/mcxw72/` — MCXW727C chip port (clocks, IRQ, SysTick, LPUART, RGPIO, LPSPI, LPI2C, LPADC).
 - `vendor/nxp/boards/mcxw72/frdm-mcxw72/` — FRDM-MCXW72 board configs (`nsh`, `sensor`), linker script, bring-up, uORB sensor lower-halfs.
 - `renode/` — Deterministic Renode platform description (including `NXP_RGPIO`, `NXP_LPTMR`, `NXP_LPSPI`, `FXLS8964AF`) and automated verification scripts.
-- `scripts/` — Bootstrap, CMake/Ninja build wrapper, and NBU-safe `spsdk`/`blhost` flash script.
+- `scripts/` — Bootstrap, validated CMake/Ninja build wrapper, and NBU-safe `spsdk`/`blhost` flash script.

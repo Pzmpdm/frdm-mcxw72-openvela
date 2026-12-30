@@ -23,17 +23,10 @@ endchoice
 
 menu "MCXW72 Peripheral Selections"
 
-config MCXW72_LPUART0
-	bool "LPUART0"
-	default n
-	select LPUART0_SERIALDRIVER
-	select ARCH_HAVE_SERIAL_TERMIOS
-
 config MCXW72_LPUART1
 	bool "LPUART1 (MCU-Link VCOM Console)"
 	default y
 	select LPUART1_SERIALDRIVER
-	select ARCH_HAVE_SERIAL_TERMIOS
 
 config MCXW72_LPI2C1
 	bool "LPI2C1 (FXLS8964AF Accelerometer)"

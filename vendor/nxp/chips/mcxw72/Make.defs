@@ -4,5 +4,17 @@
 
 include armv8-m/Make.defs
 
-CHIP_CSRCS  = mcxw72_start.c mcxw72_clock.c mcxw72_irq.c
-CHIP_CSRCS += mcxw72_timerisr.c mcxw72_allocateheap.c mcxw72_serial.c
+CHIP_CSRCS  = mcxw72_start.c mcxw72_clock.c mcxw72_gpio.c
+CHIP_CSRCS += mcxw72_irq.c mcxw72_timerisr.c mcxw72_serial.c
+
+ifeq ($(CONFIG_MCXW72_LPSPI1),y)
+  CHIP_CSRCS += mcxw72_lpspi.c
+endif
+
+ifeq ($(CONFIG_MCXW72_LPI2C1),y)
+  CHIP_CSRCS += mcxw72_lpi2c.c
+endif
+
+ifeq ($(CONFIG_MCXW72_LPADC0),y)
+  CHIP_CSRCS += mcxw72_lpadc.c
+endif

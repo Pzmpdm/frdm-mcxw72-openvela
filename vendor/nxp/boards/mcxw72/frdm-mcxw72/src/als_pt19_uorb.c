@@ -3,6 +3,10 @@
  *
  * openvela / NuttX uORB Sensor Lower-Half driver for ALS-PT19 ambient light
  * sensor on LPADC0 (PTD3 / ADC0_B6 / Channel 2 Side B).
+ *
+ * Note: The raw 16-bit ADC -> lux conversion below is an uncalibrated linear
+ * approximation (0..65535 -> 0..1000 lux) intended for functional bring-up;
+ * calibrate against a reference lux meter for quantitative photometry.
  ****************************************************************************/
 
 #include <nuttx/config.h>
@@ -14,6 +18,7 @@
 #include <debug.h>
 
 #include <nuttx/clock.h>
+#include <nuttx/irq.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/wqueue.h>
 #include <nuttx/sensors/sensor.h>
@@ -28,14 +33,20 @@ struct als_pt19_dev_s
   struct sensor_lowerhalf_s lower;
   struct work_s             work;
   uint32_t                  interval_us;
-  bool                      enabled;
+  volatile bool             enabled;
 };
 
 static void als_worker(void *arg)
 {
   struct als_pt19_dev_s *priv = (struct als_pt19_dev_s *)arg;
+  irqstate_t flags;
+  bool active;
 
-  if (!priv->enabled)
+  flags  = up_irq_save();
+  active = priv->enabled;
+  up_irq_restore(flags);
+
+  if (!active)
     {
       return;
     }
@@ -45,26 +56,40 @@ static void als_worker(void *arg)
       priv->lower.notify_event(priv->lower.priv);
     }
 
-  clock_t delay = USEC2TICK(priv->interval_us);
-  if (delay < 1)
+  flags = up_irq_save();
+  if (priv->enabled)
     {
-      delay = 1;
+      clock_t delay = USEC2TICK(priv->interval_us);
+      if (delay < 1)
+        {
+          delay = 1;
+        }
+      work_queue(LPWORK, &priv->work, als_worker, priv, delay);
     }
-
-  work_queue(LPWORK, &priv->work, als_worker, priv, delay);
+  up_irq_restore(flags);
 }
 
 static int als_activate(struct sensor_lowerhalf_s *lower,
                         struct file *filep, bool enable)
 {
   struct als_pt19_dev_s *priv = (struct als_pt19_dev_s *)lower;
+  irqstate_t flags;
   UNUSED(filep);
 
-  priv->enabled = enable;
-  work_cancel(LPWORK, &priv->work);
   if (enable)
     {
+      flags = up_irq_save();
+      priv->enabled = true;
       work_queue(LPWORK, &priv->work, als_worker, priv, 1);
+      up_irq_restore(flags);
+    }
+  else
+    {
+      flags = up_irq_save();
+      priv->enabled = false;
+      up_irq_restore(flags);
+
+      work_cancel_sync(LPWORK, &priv->work);
     }
 
   return OK;
@@ -105,7 +130,7 @@ static int als_fetch(struct sensor_lowerhalf_s *lower,
       return ret;
     }
 
-  /* Approximate illuminance scaling: 0..65535 -> 0..1000 lux */
+  /* Uncalibrated linear approximation: 0..65535 -> 0..1000 lux */
 
   memset(&data, 0, sizeof(data));
   data.timestamp = sensor_get_timestamp();

@@ -12,9 +12,23 @@ config FRDM_MCXW72_BOARD
 	select ARCH_HAVE_IRQBUTTONS
 
 config FRDM_MCXW72_LITTLEFS_AUTOMOUNT
-	bool "Auto-mount LittleFS on MX25R6435F external SPI Flash (/data)"
+	bool "Auto-mount existing LittleFS on MX25R6435F external SPI Flash (/data)"
 	default y
 	depends on MCXW72_LPSPI1 && MTD_M25P && FS_LITTLEFS
+	---help---
+		Mount an existing LittleFS filesystem from /dev/mtd0 at /data during
+		boot. Does NOT format on failure so existing flash contents are
+		preserved.
+
+config FRDM_MCXW72_LITTLEFS_FORCEFORMAT
+	bool "Allow destructive forceformat if LittleFS mount fails (UNSAFE for production)"
+	default n
+	depends on FRDM_MCXW72_LITTLEFS_AUTOMOUNT
+	---help---
+		WARNING: Enabling this will erase and reformat external flash /dev/mtd0
+		whenever LittleFS mount fails (including transient SPI errors). Keep
+		disabled on real boards and format explicitly via NSH:
+		  mount -t littlefs -o forceformat /dev/mtd0 /data
 
 config FRDM_MCXW72_FXLS8964AF
 	bool "Register FXLS8964AF 3-axis accelerometer on LPI2C1 as uORB sensor"

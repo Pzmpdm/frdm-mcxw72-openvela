@@ -3,11 +3,15 @@
  ****************************************************************************/
 
 #include <nuttx/config.h>
+#include <errno.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "arm_internal.h"
 #include "hardware/mcxw72_memorymap.h"
 #include "mcxw72_clock.h"
+
+static bool g_clock_ready = false;
 
 static void mcxw72_wdog_disable(uintptr_t base)
 {
@@ -56,9 +60,11 @@ void mcxw72_port_set_pcr(uint32_t port_base, uint32_t pin, uint32_t pcr_val)
   putreg32(pcr_val, MCXW72_PORT_PCR(port_base, pin));
 }
 
-void mcxw72_clock_init(void)
+int mcxw72_clock_init(void)
 {
   uint32_t timeout;
+
+  g_clock_ready = false;
 
   /* Disable watchdogs early */
 
@@ -70,10 +76,13 @@ void mcxw72_clock_init(void)
   putreg32(MCXW72_SCG_FIRCCFG_96MHZ, MCXW72_SCG_FIRCCFG);
   putreg32(MCXW72_SCG_FIRCCSR_EN, MCXW72_SCG_FIRCCSR);
 
-  timeout = 100000u;
-  while (((getreg32(MCXW72_SCG_FIRCCSR) & MCXW72_SCG_FIRCCSR_VLD) == 0u) &&
-         --timeout)
+  timeout = 500000u;
+  while ((getreg32(MCXW72_SCG_FIRCCSR) & MCXW72_SCG_FIRCCSR_VLD) == 0u)
     {
+      if (--timeout == 0u)
+        {
+          return -ETIMEDOUT;
+        }
     }
 
   /* Select FIRC as system clock (DIVCORE=0 -> /1 = 96MHz, DIVSLOW=3 -> /4 = 24MHz) */
@@ -81,10 +90,21 @@ void mcxw72_clock_init(void)
   putreg32((MCXW72_SCG_SCS_FIRC << MCXW72_SCG_CSR_SCS_SHIFT) | 3u,
            MCXW72_SCG_RCCR);
 
-  timeout = 100000u;
-  while ((((getreg32(MCXW72_SCG_CSR) & MCXW72_SCG_CSR_SCS_MASK) >>
-           MCXW72_SCG_CSR_SCS_SHIFT) != MCXW72_SCG_SCS_FIRC) &&
-         --timeout)
+  timeout = 500000u;
+  while (((getreg32(MCXW72_SCG_CSR) & MCXW72_SCG_CSR_SCS_MASK) >>
+          MCXW72_SCG_CSR_SCS_SHIFT) != MCXW72_SCG_SCS_FIRC)
     {
+      if (--timeout == 0u)
+        {
+          return -ETIMEDOUT;
+        }
     }
+
+  g_clock_ready = true;
+  return OK;
+}
+
+bool mcxw72_clock_is_ready(void)
+{
+  return g_clock_ready;
 }

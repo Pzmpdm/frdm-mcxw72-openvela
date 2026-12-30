@@ -36,13 +36,15 @@
 
 int frdm_mcxw72_bringup(void)
 {
-  int ret = OK;
+  int ret;
+  int status = OK;
 
 #ifdef CONFIG_FS_PROCFS
   ret = nx_mount(NULL, "/proc", "procfs", 0, NULL);
   if (ret < 0)
     {
       serr("ERROR: Failed to mount procfs at /proc: %d\n", ret);
+      status = ret;
     }
 #endif
 
@@ -51,6 +53,7 @@ int frdm_mcxw72_bringup(void)
   if (ret < 0)
     {
       serr("ERROR: userled_lower_initialize failed: %d\n", ret);
+      status = ret;
     }
   else
     {
@@ -65,6 +68,7 @@ int frdm_mcxw72_bringup(void)
   if (ret < 0)
     {
       serr("ERROR: btn_lower_initialize failed: %d\n", ret);
+      status = ret;
     }
 #endif
 
@@ -74,6 +78,7 @@ int frdm_mcxw72_bringup(void)
     if (spi == NULL)
       {
         serr("ERROR: Failed to initialize LPSPI1\n");
+        status = -ENODEV;
       }
     else
       {
@@ -81,6 +86,7 @@ int frdm_mcxw72_bringup(void)
         if (mtd == NULL)
           {
             serr("ERROR: m25p_initialize failed for MX25R6435F\n");
+            status = -ENODEV;
           }
         else
           {
@@ -89,20 +95,26 @@ int frdm_mcxw72_bringup(void)
               {
                 serr("ERROR: register_mtddriver(/dev/mtd0) failed: %d\n",
                      ret);
+                status = ret;
               }
 #ifdef CONFIG_FRDM_MCXW72_LITTLEFS_AUTOMOUNT
             else
               {
+                /* Safe mount: NEVER auto-format unless explicitly enabled */
+
                 ret = nx_mount("/dev/mtd0", "/data", "littlefs", 0, NULL);
+#ifdef CONFIG_FRDM_MCXW72_LITTLEFS_FORCEFORMAT
                 if (ret < 0)
                   {
                     ret = nx_mount("/dev/mtd0", "/data", "littlefs", 0,
                                    "forceformat");
                   }
-
+#endif
                 if (ret < 0)
                   {
-                    serr("ERROR: Failed to mount LittleFS at /data: %d\n",
+                    serr("WARN: LittleFS mount /data failed (%d); flash "
+                         "preserved. Format explicitly via:\n"
+                         "  mount -t littlefs -o forceformat /dev/mtd0 /data\n",
                          ret);
                   }
               }
@@ -118,6 +130,7 @@ int frdm_mcxw72_bringup(void)
     if (i2c1 == NULL)
       {
         serr("ERROR: Failed to initialize LPI2C1\n");
+        status = -ENODEV;
       }
     else
       {
@@ -126,6 +139,7 @@ int frdm_mcxw72_bringup(void)
         if (ret < 0)
           {
             serr("ERROR: i2c_register(1) failed: %d\n", ret);
+            status = ret;
           }
 #endif
 #ifdef CONFIG_FRDM_MCXW72_FXLS8964AF
@@ -133,6 +147,7 @@ int frdm_mcxw72_bringup(void)
         if (ret < 0)
           {
             serr("ERROR: fxls8964af_uorb_register failed: %d\n", ret);
+            status = ret;
           }
 #endif
       }
@@ -144,21 +159,23 @@ int frdm_mcxw72_bringup(void)
   if (ret < 0)
     {
       serr("ERROR: als_pt19_uorb_register failed: %d\n", ret);
+      status = ret;
     }
 #endif
 
-  return OK;
+  return status;
 }
 
 #ifdef CONFIG_BOARD_LATE_INITIALIZE
 void board_late_initialize(void)
 {
-  frdm_mcxw72_bringup();
+  (void)frdm_mcxw72_bringup();
 }
 #endif
 
 int board_app_initialize(uintptr_t arg)
 {
+  UNUSED(arg);
 #ifdef CONFIG_BOARD_LATE_INITIALIZE
   return OK;
 #else

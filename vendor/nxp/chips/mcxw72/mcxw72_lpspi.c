@@ -5,7 +5,7 @@
  * PTB0=CS, PTB1=SIN, PTB2=SCK, PTB3=SOUT).
  *
  * Compatible with both real MCXW727C silicon (software GPIO CS on PTB0) and
- * Renode IMXRT_LPSPI + GenericSpiFlash (hardware PCS0 via TCR.CONT/CONTC).
+ * Renode NXP_LPSPI + GenericSpiFlash (hardware PCS0 via TCR.CONT).
  ****************************************************************************/
 
 #include <nuttx/config.h>
@@ -52,7 +52,6 @@
 #define LPSPI_CFGR1_NOSTALL (1u << 3)
 
 #define LPSPI_TCR_FRAMESZ(n)  (((uint32_t)(n) - 1u) & 0xFFFu)
-#define LPSPI_TCR_CONTC       (1u << 20)
 #define LPSPI_TCR_CONT        (1u << 21)
 #define LPSPI_TCR_PCS(p)      (((uint32_t)(p) & 0x3u) << 24)
 #define LPSPI_TCR_CPHA        (1u << 30)
@@ -72,6 +71,7 @@ struct mcxw72_lpspi_s
   bool             initialized;
   bool             selected;
   bool             cont_started;
+  bool             io_error;
 };
 
 static int      mcxw72_lpspi_lock(struct spi_dev_s *dev, bool lock);
@@ -141,12 +141,32 @@ static uint32_t mcxw72_lpspi_tcr_base(const struct mcxw72_lpspi_s *priv)
   return tcr;
 }
 
-static void mcxw72_lpspi_wait_idle(uintptr_t base)
+static int mcxw72_lpspi_wait_idle(uintptr_t base)
 {
-  uint32_t timeout = 100000u;
-  while (((getreg32(base + LPSPI_SR_OFF) & LPSPI_SR_MBF) != 0u) && --timeout)
+  uint32_t timeout = 200000u;
+  while ((getreg32(base + LPSPI_SR_OFF) & LPSPI_SR_MBF) != 0u)
     {
+      if (--timeout == 0u)
+        {
+          return -ETIMEDOUT;
+        }
     }
+
+  return OK;
+}
+
+static void mcxw72_lpspi_recover(struct mcxw72_lpspi_s *priv)
+{
+  spierr("ERROR: LPSPI1 timeout/bus fault; resetting controller\n");
+  putreg32(LPSPI_CR_RST | LPSPI_CR_RTF | LPSPI_CR_RRF,
+           priv->base + LPSPI_CR_OFF);
+  putreg32(0u, priv->base + LPSPI_CR_OFF);
+  putreg32(LPSPI_CFGR1_MASTER | LPSPI_CFGR1_NOSTALL,
+           priv->base + LPSPI_CFGR1_OFF);
+  putreg32(0u, priv->base + LPSPI_FCR_OFF);
+  putreg32(LPSPI_CR_MEN, priv->base + LPSPI_CR_OFF);
+  priv->cont_started = false;
+  priv->io_error     = true;
 }
 
 static int mcxw72_lpspi_lock(struct spi_dev_s *dev, bool lock)
@@ -172,19 +192,30 @@ static void mcxw72_lpspi_select(struct spi_dev_s *dev, uint32_t devid,
     {
       /* Assert software CS (PTB0 low) and prepare continuous PCS0 frame */
 
+      priv->io_error     = false;
       mcxw72_gpio_write(MCXW72_PORTB, 0u, false);
       priv->selected     = true;
       priv->cont_started = false;
     }
   else
     {
-      /* End continuous hardware PCS0 frame (clears CONT in Renode & silicon) */
+      /* End continuous hardware PCS0 frame */
 
       if (priv->cont_started)
         {
-          mcxw72_lpspi_wait_idle(priv->base);
-          putreg32(mcxw72_lpspi_tcr_base(priv), priv->base + LPSPI_TCR_OFF);
-          mcxw72_lpspi_wait_idle(priv->base);
+          if (mcxw72_lpspi_wait_idle(priv->base) == OK)
+            {
+              putreg32(mcxw72_lpspi_tcr_base(priv), priv->base + LPSPI_TCR_OFF);
+              if (mcxw72_lpspi_wait_idle(priv->base) < 0)
+                {
+                  mcxw72_lpspi_recover(priv);
+                }
+            }
+          else
+            {
+              mcxw72_lpspi_recover(priv);
+            }
+
           priv->cont_started = false;
         }
 
@@ -226,7 +257,12 @@ static uint32_t mcxw72_lpspi_setfrequency(struct spi_dev_s *dev,
 
   /* CCR must be modified while MEN=0 on silicon */
 
-  mcxw72_lpspi_wait_idle(priv->base);
+  if (mcxw72_lpspi_wait_idle(priv->base) < 0)
+    {
+      mcxw72_lpspi_recover(priv);
+      return priv->actual;
+    }
+
   modifyreg32(priv->base + LPSPI_CR_OFF, LPSPI_CR_MEN, 0u);
   putreg32((sckdiv & 0xFFu) | (1u << 8) | (1u << 16) | (1u << 24),
            priv->base + LPSPI_CCR_OFF);
@@ -246,9 +282,14 @@ static void mcxw72_lpspi_setmode(struct spi_dev_s *dev, enum spi_mode_e mode)
 static void mcxw72_lpspi_setbits(struct spi_dev_s *dev, int nbits)
 {
   struct mcxw72_lpspi_s *priv = (struct mcxw72_lpspi_s *)dev;
-  if (nbits >= 8 && nbits <= 32)
+  if (nbits == 8)
     {
-      priv->nbits = (uint8_t)nbits;
+      priv->nbits = 8;
+    }
+  else
+    {
+      spierr("ERROR: LPSPI1 only supports 8-bit transfers (requested %d)\n",
+             nbits);
     }
 }
 
@@ -264,6 +305,11 @@ static uint32_t mcxw72_lpspi_send(struct spi_dev_s *dev, uint32_t wd)
   struct mcxw72_lpspi_s *priv = (struct mcxw72_lpspi_s *)dev;
   uint32_t timeout;
 
+  if (priv->io_error)
+    {
+      return 0xFFu;
+    }
+
   if (priv->selected && !priv->cont_started)
     {
       putreg32(mcxw72_lpspi_tcr_base(priv) | LPSPI_TCR_CONT,
@@ -275,21 +321,29 @@ static uint32_t mcxw72_lpspi_send(struct spi_dev_s *dev, uint32_t wd)
       putreg32(mcxw72_lpspi_tcr_base(priv), priv->base + LPSPI_TCR_OFF);
     }
 
-  timeout = 100000u;
-  while (((getreg32(priv->base + LPSPI_SR_OFF) & LPSPI_SR_TDF) == 0u) &&
-         --timeout)
+  timeout = 200000u;
+  while ((getreg32(priv->base + LPSPI_SR_OFF) & LPSPI_SR_TDF) == 0u)
     {
+      if (--timeout == 0u)
+        {
+          mcxw72_lpspi_recover(priv);
+          return 0xFFu;
+        }
     }
 
-  putreg32(wd, priv->base + LPSPI_TDR_OFF);
+  putreg32(wd & 0xFFu, priv->base + LPSPI_TDR_OFF);
 
-  timeout = 100000u;
-  while (((getreg32(priv->base + LPSPI_SR_OFF) & LPSPI_SR_RDF) == 0u) &&
-         --timeout)
+  timeout = 200000u;
+  while ((getreg32(priv->base + LPSPI_SR_OFF) & LPSPI_SR_RDF) == 0u)
     {
+      if (--timeout == 0u)
+        {
+          mcxw72_lpspi_recover(priv);
+          return 0xFFu;
+        }
     }
 
-  return getreg32(priv->base + LPSPI_RDR_OFF);
+  return getreg32(priv->base + LPSPI_RDR_OFF) & 0xFFu;
 }
 
 #ifdef CONFIG_SPI_EXCHANGE

@@ -246,8 +246,8 @@ portc: Memory.ArrayMemory @ { sysbus 0x40044000; sysbus 0x50044000 }
 portd: Memory.ArrayMemory @ { sysbus 0x40045000; sysbus 0x50045000 }
     size: 0x1000
 
-// LPADC0 (0x4004_7000 / 0x5004_7000) - returns CAL_RDY=1 and produces a
-// deterministic ambient light sample (0x8000 = ~500 lux) in RESFIFO0 on SWTRIG.
+// LPADC0 (0x4004_7000 / 0x5004_7000) - supports CALOFS self-clear, CAL_REQ ->
+// CAL_RDY + GCC0/GCC1 ready, and produces a deterministic sample (0x8000) on SWTRIG.
 adc0: Python.PythonPeripheral @ {
         sysbus 0x40047000;
         sysbus 0x50047000
@@ -257,19 +257,30 @@ adc0: Python.PythonPeripheral @ {
     script: '''
 if request.IsInit:
     regs = {
-        0x014: (1 << 10),   # STAT: CAL_RDY=1
-        0x300: 0x00000000,  # RESFIFO0
+        0x014: (1 << 10),     # STAT: CAL_RDY=1
+        0x0F0: (1 << 24),     # GCC0: RDY=1, gain_cal=0
+        0x0F4: (1 << 24),     # GCC1: RDY=1, gain_cal=0
+        0x300: 0x00000000,    # RESFIFO0
     }
     sample = 0x8000
     fifo_valid = False
 elif request.IsWrite:
     off = request.Offset
     val = request.Value
-    regs[off] = val
-    if off == 0x034 and (val & 1):  # SWTRIG.SWT0
+    if off == 0x010:  # CTRL
+        if val & (1 << 4):  # CALOFS completes immediately (self-clearing)
+            val &= ~(1 << 4)
+        if val & (1 << 3):  # CAL_REQ -> CAL_RDY + GCC0/1 RDY
+            regs[0x014] = regs.get(0x014, 0) | (1 << 10)
+            regs[0x0F0] = (1 << 24)
+            regs[0x0F4] = (1 << 24)
+            val &= ~(1 << 3)
+        regs[off] = val
+    elif off == 0x034 and (val & 1):  # SWTRIG.SWT0
+        regs[off] = val
         fifo_valid = True
-    elif off == 0x010 and (val & (1 << 3)):  # CTRL.CAL_REQ
-        regs[0x014] = regs.get(0x014, 0) | (1 << 10)
+    else:
+        regs[off] = val
 elif request.IsRead:
     off = request.Offset
     if off == 0x300:  # RESFIFO0

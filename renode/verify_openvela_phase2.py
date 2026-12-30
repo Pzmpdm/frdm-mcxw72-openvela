@@ -26,28 +26,38 @@ emulation RunFor "0.2"
 sysbus.mculink_vcom Inject "ls /dev/uorb"
 emulation RunFor "0.2"
 
-# 2. Verify LittleFS on 8 MB MX25R6435F external SPI Flash
+# 2. Verify safe default: blank flash is NOT auto-formatted on boot
 sysbus.mculink_vcom Inject "mount"
 emulation RunFor "0.2"
-sysbus.mculink_vcom Inject "echo openvela_phase2_ok > /data/hello.txt"
+
+# 3. Explicitly format LittleFS on /dev/mtd0, write, unmount, remount WITHOUT forceformat, and read back
+sysbus.mculink_vcom Inject "mount -t littlefs -o forceformat /dev/mtd0 /data"
 emulation RunFor "0.5"
+sysbus.mculink_vcom Inject "echo openvela_phase2_ok > /data/hello.txt"
+emulation RunFor "0.4"
+sysbus.mculink_vcom Inject "umount /data"
+emulation RunFor "0.2"
+sysbus.mculink_vcom Inject "mount -t littlefs /dev/mtd0 /data"
+emulation RunFor "0.3"
+sysbus.mculink_vcom Inject "mount"
+emulation RunFor "0.2"
 sysbus.mculink_vcom Inject "cat /data/hello.txt"
 emulation RunFor "0.2"
 
-# 3. Verify LPI2C1 bus scan finds FXLS8964AF @ 0x19
+# 4. Verify LPI2C1 bus scan finds FXLS8964AF @ 0x19
 sysbus.mculink_vcom Inject "i2c dev -b 1 0x18 0x1a"
 emulation RunFor "0.2"
 
-# 4. Inject known acceleration into FXLS8964AF and read via openvela uORB listener
+# 5. Inject known acceleration into FXLS8964AF and read via openvela uORB listener
 sysbus.lpi2c1.fxls8964af SetAccelerationRaw 250 -125 980
 sysbus.mculink_vcom Inject "uorb_listener -n 1 sensor_accel0"
 emulation RunFor "0.3"
 
-# 5. Read ALS-PT19 ambient light via LPADC0 + openvela uORB listener
+# 6. Read ALS-PT19 ambient light via LPADC0 + openvela uORB listener
 sysbus.mculink_vcom Inject "uorb_listener -n 1 sensor_light0"
 emulation RunFor "0.3"
 
-# 6. Check free heap after full Phase 2 stack
+# 7. Check free heap after full Phase 2 stack
 sysbus.mculink_vcom Inject "free"
 emulation RunFor "0.2"
 
@@ -78,6 +88,14 @@ def main() -> int:
     led_m = re.search(r"=== CHECK GREEN LED ===\s*\n.*?\b(True|False)\b", out, re.S)
     green_on = bool(led_m and led_m.group(1) == "True")
 
+    # Verify blank flash was not auto-formatted before explicit mount
+    before_fmt = text.split("mount -t littlefs -o forceformat")[0]
+    safe_no_autoformat = "/data type littlefs" not in before_fmt
+
+    # Verify exact standalone line output (not matching the echo command line)
+    cat_readback_ok = any(line.strip() == "openvela_phase2_ok" for line in vcom)
+    i2c_found_0x19 = bool(re.search(r"10:\s+--\s+19\s+--", text))
+
     checks = [
         ("NSH prompt (openvela>)", "openvela>" in text),
         ("D13 Green LED ON on bringup", green_on),
@@ -87,9 +105,10 @@ def main() -> int:
         ("/dev/i2c1 registered", "i2c1" in text),
         ("/dev/uorb/sensor_accel0 registered", "sensor_accel0" in text),
         ("/dev/uorb/sensor_light0 registered", "sensor_light0" in text),
-        ("LittleFS mounted at /data", "/data type littlefs" in text),
-        ("LittleFS write + readback verified", "openvela_phase2_ok" in text),
-        ("I2C scan detects FXLS8964AF @ 0x19", " 19 " in text or "19" in text),
+        ("Safe default: blank flash NOT auto-formatted on boot", safe_no_autoformat),
+        ("LittleFS mounted at /data after explicit format + remount", "/data type littlefs" in text),
+        ("LittleFS persistence verified (standalone readback line)", cat_readback_ok),
+        ("I2C scan detects FXLS8964AF @ 0x19 (strict row match)", i2c_found_0x19),
         ("uORB sensor_accel0 reads injected accel (~2.39,-1.20,9.39 m/s^2)",
          bool(re.search(r"x:\s*2\.3\d.*y:\s*-1\.1\d.*z:\s*9\.3\d", text))),
         ("uORB sensor_light0 reads LPADC0 light (~500 lux)",

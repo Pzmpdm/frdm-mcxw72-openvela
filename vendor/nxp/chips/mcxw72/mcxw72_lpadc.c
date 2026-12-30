@@ -36,6 +36,10 @@
 #define ADC_CFG_OFF         0x20u
 #define ADC_SWTRIG_OFF      0x34u
 #define ADC_TCTRL0_OFF      0xA0u
+#define ADC_GCC0_OFF        0xF0u
+#define ADC_GCC1_OFF        0xF4u
+#define ADC_GCR0_OFF        0xF8u
+#define ADC_GCR1_OFF        0xFCu
 #define ADC_CMDL0_OFF       0x100u /* CMD1 slot */
 #define ADC_CMDH0_OFF       0x104u /* CMD1 slot */
 #define ADC_RESFIFO0_OFF    0x300u
@@ -45,8 +49,11 @@
 #define ADC_CTRL_CAL_REQ    (1u << 3)
 #define ADC_CTRL_CALOFS     (1u << 4)
 #define ADC_CTRL_RSTFIFO0   (1u << 8)
+#define ADC_CTRL_CAL_AVGS(x) (((uint32_t)(x) & 0xFu) << 16)
 
 #define ADC_STAT_CAL_RDY    (1u << 10)
+#define ADC_GCC_RDY         (1u << 24)
+#define ADC_GCR_RDY         (1u << 24)
 
 #define ADC_CFG_PWRSEL(x)   (((uint32_t)(x) & 0x3u) << 4)
 #define ADC_CFG_REFSEL(x)   (((uint32_t)(x) & 0x3u) << 6)
@@ -59,7 +66,7 @@
 #define ADC_CMDL_CTYPE_B    (1u << 5)
 #define ADC_CMDL_MODE_16BIT (1u << 7)
 
-/* CMDH: AVGS=7 (128 conversions averaged), STS=7 (sample time) */
+/* CMDH: AVGS=7 (128 conversions averaged), STS=3 */
 
 #define ADC_CMDH_STS(x)     (((uint32_t)(x) & 0x7u) << 8)
 #define ADC_CMDH_AVGS(x)    (((uint32_t)(x) & 0x7u) << 12)
@@ -71,9 +78,32 @@
 static mutex_t g_lpadc_lock = NXMUTEX_INITIALIZER;
 static bool    g_lpadc_inited = false;
 
+static int mcxw72_lpadc_finish_gain_cal(uintptr_t gcc_off, uintptr_t gcr_off)
+{
+  uint32_t gcc = getreg32(MCXW72_ADC0_BASE + gcc_off);
+  if ((gcc & ADC_GCC_RDY) == 0u)
+    {
+      return -ETIMEDOUT;
+    }
+
+  /* Per NXP LPADC RM: compute gain adjustment from 16-bit signed GCC[15:0] */
+
+  int32_t a = (int32_t)(int16_t)(gcc & 0xFFFFu);
+  int32_t denom = 0x20000 - a;
+  if (denom <= 0)
+    {
+      return -EIO;
+    }
+
+  uint32_t gcr_val = (uint32_t)(((int64_t)0x20000 * 0x10000) / denom) & 0xFFFFu;
+  putreg32(gcr_val | ADC_GCR_RDY, MCXW72_ADC0_BASE + gcr_off);
+  return OK;
+}
+
 int mcxw72_lpadc0_init(void)
 {
   uint32_t timeout;
+  int ret;
 
   nxmutex_lock(&g_lpadc_lock);
   if (g_lpadc_inited)
@@ -106,15 +136,47 @@ int mcxw72_lpadc0_init(void)
            ADC_CFG_REFSEL(1u) | ADC_CFG_PWRSEL(3u),
            MCXW72_ADC0_BASE + ADC_CFG_OFF);
 
-  /* Enable ADC & run quick auto-calibration (bounded timeout for Renode) */
+  /* Step 1: Offset calibration (CALOFS) */
 
-  putreg32(ADC_CTRL_ADCEN, MCXW72_ADC0_BASE + ADC_CTRL_OFF);
+  putreg32(ADC_CTRL_ADCEN | ADC_CTRL_CAL_AVGS(5u) | ADC_CTRL_CALOFS,
+           MCXW72_ADC0_BASE + ADC_CTRL_OFF);
+
+  timeout = 200000u;
+  while ((getreg32(MCXW72_ADC0_BASE + ADC_CTRL_OFF) & ADC_CTRL_CALOFS) != 0u)
+    {
+      if (--timeout == 0u)
+        {
+          nxmutex_unlock(&g_lpadc_lock);
+          return -ETIMEDOUT;
+        }
+    }
+
+  /* Step 2: Gain / auto-calibration (CAL_REQ) & wait for CAL_RDY */
+
   modifyreg32(MCXW72_ADC0_BASE + ADC_CTRL_OFF, 0u, ADC_CTRL_CAL_REQ);
 
-  timeout = 50000u;
-  while (((getreg32(MCXW72_ADC0_BASE + ADC_STAT_OFF) & ADC_STAT_CAL_RDY) == 0u) &&
-         --timeout)
+  timeout = 200000u;
+  while ((getreg32(MCXW72_ADC0_BASE + ADC_STAT_OFF) & ADC_STAT_CAL_RDY) == 0u)
     {
+      if (--timeout == 0u)
+        {
+          nxmutex_unlock(&g_lpadc_lock);
+          return -ETIMEDOUT;
+        }
+    }
+
+  /* Commit gain calibration results to GCR0 / GCR1 (Side A & Side B) */
+
+  ret = mcxw72_lpadc_finish_gain_cal(ADC_GCC0_OFF, ADC_GCR0_OFF);
+  if (ret == OK)
+    {
+      ret = mcxw72_lpadc_finish_gain_cal(ADC_GCC1_OFF, ADC_GCR1_OFF);
+    }
+
+  if (ret < 0)
+    {
+      nxmutex_unlock(&g_lpadc_lock);
+      return ret;
     }
 
   /* Configure CMD1 (index 0): Channel 2 Side B, 16-bit, 128x hardware average */
@@ -137,6 +199,7 @@ int mcxw72_lpadc0_read_ch2b(uint16_t *out_raw)
 {
   uint32_t timeout = 200000u;
   uint32_t res;
+  int ret;
 
   if (out_raw == NULL)
     {
@@ -145,7 +208,11 @@ int mcxw72_lpadc0_read_ch2b(uint16_t *out_raw)
 
   if (!g_lpadc_inited)
     {
-      mcxw72_lpadc0_init();
+      ret = mcxw72_lpadc0_init();
+      if (ret < 0)
+        {
+          return ret;
+        }
     }
 
   nxmutex_lock(&g_lpadc_lock);

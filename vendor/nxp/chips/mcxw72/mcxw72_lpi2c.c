@@ -2,7 +2,8 @@
  * vendor/nxp/chips/mcxw72/mcxw72_lpi2c.c
  *
  * LPI2C master driver for NXP MCXW727C (LPI2C1 on PTB4=SDA, PTB5=SCL, ALT4).
- * Supports multi-message transfers with Repeated-START (I2C_M_NOSTOP).
+ * Supports multi-message transfers with Repeated-START (I2C_M_NOSTOP),
+ * TX FIFO capacity checking on every command, and STOP completion checking.
  ****************************************************************************/
 
 #include <nuttx/config.h>
@@ -43,7 +44,6 @@
 #define LPI2C_MSR_NDF       (1u << 10)
 #define LPI2C_MSR_ALF       (1u << 11)
 #define LPI2C_MSR_FEF       (1u << 12)
-#define LPI2C_MSR_BBF       (1u << 25)
 #define LPI2C_MSR_ERR_MASK  (LPI2C_MSR_NDF | LPI2C_MSR_ALF | LPI2C_MSR_FEF)
 #define LPI2C_MSR_W1C_MASK  (LPI2C_MSR_EPF | LPI2C_MSR_SDF | LPI2C_MSR_NDF)
 
@@ -51,8 +51,6 @@
 #define LPI2C_MTDR_CMD_RX    (1u << 8)
 #define LPI2C_MTDR_CMD_STOP  (2u << 8)
 #define LPI2C_MTDR_CMD_START (4u << 8)
-
-#define LPI2C_MRDR_RXEMPTY   (1u << 14)
 
 struct mcxw72_lpi2c_s
 {
@@ -95,11 +93,11 @@ static int mcxw72_lpi2c_txcmd(uintptr_t base, uint32_t cmd)
       uint32_t msr = getreg32(base + LPI2C_MSR_OFF);
       if ((msr & LPI2C_MSR_ERR_MASK) != 0u)
         {
-          return -EIO;
+          return (msr & LPI2C_MSR_NDF) ? -ENXIO : -EIO;
         }
 
       uint32_t txcount = getreg32(base + LPI2C_MFSR_OFF) & 0x7u;
-      if (cmd == LPI2C_MTDR_CMD_STOP || txcount < 4u)
+      if (txcount < 4u)
         {
           putreg32(cmd, base + LPI2C_MTDR_OFF);
           return OK;
@@ -118,7 +116,7 @@ static int mcxw72_lpi2c_rxbyte(uintptr_t base, uint8_t *out)
       uint32_t msr = getreg32(base + LPI2C_MSR_OFF);
       if ((msr & LPI2C_MSR_ERR_MASK) != 0u)
         {
-          return -EIO;
+          return (msr & LPI2C_MSR_NDF) ? -ENXIO : -EIO;
         }
 
       uint32_t rxcount = (getreg32(base + LPI2C_MFSR_OFF) >> 16) & 0xFFu;
@@ -156,6 +154,7 @@ static int mcxw72_lpi2c_transfer(struct i2c_master_s *dev,
 {
   struct mcxw72_lpi2c_s *priv = (struct mcxw72_lpi2c_s *)dev;
   uintptr_t base = priv->base;
+  bool issued_stop = false;
   int ret = OK;
   int i;
 
@@ -178,7 +177,8 @@ static int mcxw72_lpi2c_transfer(struct i2c_master_s *dev,
       struct i2c_msg_s *msg = &msgs[i];
       bool is_read = ((msg->flags & I2C_M_READ) != 0u);
       bool send_stop = ((msg->flags & I2C_M_NOSTOP) == 0u) &&
-                       (i == count - 1 || (msgs[i + 1].flags & I2C_M_NOSTART) == 0u);
+                       (i == count - 1 ||
+                        (msgs[i + 1].flags & I2C_M_NOSTART) == 0u);
 
       if ((msg->flags & I2C_M_NOSTART) == 0u)
         {
@@ -202,7 +202,8 @@ static int mcxw72_lpi2c_transfer(struct i2c_master_s *dev,
               size_t j;
 
               ret = mcxw72_lpi2c_txcmd(base,
-                                       LPI2C_MTDR_CMD_RX | (uint32_t)(chunk - 1u));
+                                       LPI2C_MTDR_CMD_RX |
+                                       (uint32_t)(chunk - 1u));
               if (ret < 0)
                 {
                   break;
@@ -215,6 +216,7 @@ static int mcxw72_lpi2c_transfer(struct i2c_master_s *dev,
                     {
                       break;
                     }
+                  issued_stop = true;
                   send_stop = false;
                 }
 
@@ -241,7 +243,8 @@ static int mcxw72_lpi2c_transfer(struct i2c_master_s *dev,
           size_t j;
           for (j = 0; j < msg->length; j++)
             {
-              ret = mcxw72_lpi2c_txcmd(base, LPI2C_MTDR_CMD_TX | msg->buffer[j]);
+              ret = mcxw72_lpi2c_txcmd(base,
+                                       LPI2C_MTDR_CMD_TX | msg->buffer[j]);
               if (ret < 0)
                 {
                   break;
@@ -251,6 +254,10 @@ static int mcxw72_lpi2c_transfer(struct i2c_master_s *dev,
           if (ret == OK && send_stop)
             {
               ret = mcxw72_lpi2c_txcmd(base, LPI2C_MTDR_CMD_STOP);
+              if (ret == OK)
+                {
+                  issued_stop = true;
+                }
             }
         }
 
@@ -260,24 +267,37 @@ static int mcxw72_lpi2c_transfer(struct i2c_master_s *dev,
         }
     }
 
-  /* Wait briefly for TX FIFO drain / check NACK */
+  /* Wait for TX FIFO drain and STOP completion (SDF), reporting timeout as error */
 
   if (ret == OK)
     {
-      uint32_t timeout = 50000u;
-      while (((getreg32(base + LPI2C_MFSR_OFF) & 0x7u) != 0u) && --timeout)
+      uint32_t timeout = 100000u;
+      while (timeout--)
         {
+          uint32_t msr = getreg32(base + LPI2C_MSR_OFF);
+          if ((msr & LPI2C_MSR_ERR_MASK) != 0u)
+            {
+              ret = (msr & LPI2C_MSR_NDF) ? -ENXIO : -EIO;
+              break;
+            }
+
+          bool tx_empty = ((getreg32(base + LPI2C_MFSR_OFF) & 0x7u) == 0u);
+          bool stop_ok  = (!issued_stop || ((msr & LPI2C_MSR_SDF) != 0u));
+          if (tx_empty && stop_ok)
+            {
+              break;
+            }
         }
 
-      if ((getreg32(base + LPI2C_MSR_OFF) & LPI2C_MSR_ERR_MASK) != 0u)
+      if (ret == OK && timeout == 0u)
         {
-          ret = -ENXIO;
+          ret = -ETIMEDOUT;
         }
     }
 
   if (ret < 0)
     {
-      /* Recover controller on NACK/error */
+      /* Recover controller on NACK/timeout/error */
 
       mcxw72_lpi2c_hw_init(base);
     }

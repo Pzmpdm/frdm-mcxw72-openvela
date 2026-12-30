@@ -7,6 +7,7 @@
 
 #include <nuttx/config.h>
 
+#include <math.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -14,6 +15,7 @@
 #include <debug.h>
 
 #include <nuttx/clock.h>
+#include <nuttx/irq.h>
 #include <nuttx/kmalloc.h>
 #include <nuttx/wqueue.h>
 #include <nuttx/i2c/i2c_master.h>
@@ -42,7 +44,7 @@ struct fxls8964af_dev_s
   struct work_s             work;
   uint32_t                  interval_us;
   uint8_t                   addr;
-  bool                      enabled;
+  volatile bool             enabled;
 };
 
 static int fxls_read_regs(struct fxls8964af_dev_s *priv, uint8_t reg,
@@ -93,8 +95,14 @@ static int16_t fxls_sign_extend_12(uint8_t lsb, uint8_t msb)
 static void fxls_worker(void *arg)
 {
   struct fxls8964af_dev_s *priv = (struct fxls8964af_dev_s *)arg;
+  irqstate_t flags;
+  bool active;
 
-  if (!priv->enabled)
+  flags  = up_irq_save();
+  active = priv->enabled;
+  up_irq_restore(flags);
+
+  if (!active)
     {
       return;
     }
@@ -104,19 +112,24 @@ static void fxls_worker(void *arg)
       priv->lower.notify_event(priv->lower.priv);
     }
 
-  clock_t delay = USEC2TICK(priv->interval_us);
-  if (delay < 1)
+  flags = up_irq_save();
+  if (priv->enabled)
     {
-      delay = 1;
+      clock_t delay = USEC2TICK(priv->interval_us);
+      if (delay < 1)
+        {
+          delay = 1;
+        }
+      work_queue(LPWORK, &priv->work, fxls_worker, priv, delay);
     }
-
-  work_queue(LPWORK, &priv->work, fxls_worker, priv, delay);
+  up_irq_restore(flags);
 }
 
 static int fxls_activate(struct sensor_lowerhalf_s *lower,
                          struct file *filep, bool enable)
 {
   struct fxls8964af_dev_s *priv = (struct fxls8964af_dev_s *)lower;
+  irqstate_t flags;
   int ret;
   UNUSED(filep);
 
@@ -138,14 +151,19 @@ static int fxls_activate(struct sensor_lowerhalf_s *lower,
           return ret;
         }
 
+      flags = up_irq_save();
       priv->enabled = true;
-      work_cancel(LPWORK, &priv->work);
       work_queue(LPWORK, &priv->work, fxls_worker, priv, 1);
+      up_irq_restore(flags);
     }
   else
     {
+      flags = up_irq_save();
       priv->enabled = false;
-      work_cancel(LPWORK, &priv->work);
+      up_irq_restore(flags);
+
+      work_cancel_sync(LPWORK, &priv->work);
+
       ret = fxls_write_reg(priv, FXLS_REG_SENS_CONFIG1, 0x00u);
       if (ret < 0)
         {
@@ -179,6 +197,7 @@ static int fxls_fetch(struct sensor_lowerhalf_s *lower,
   uint8_t xyz[6] = { 0 };
   uint8_t raw_tmp = 0;
   int ret;
+  int tmp_ret;
   UNUSED(filep);
 
   if (buflen < sizeof(data))
@@ -192,7 +211,7 @@ static int fxls_fetch(struct sensor_lowerhalf_s *lower,
       return ret;
     }
 
-  (void)fxls_read_regs(priv, FXLS_REG_TEMP_OUT, &raw_tmp, 1u);
+  tmp_ret = fxls_read_regs(priv, FXLS_REG_TEMP_OUT, &raw_tmp, 1u);
 
   int16_t rx = fxls_sign_extend_12(xyz[0], xyz[1]);
   int16_t ry = fxls_sign_extend_12(xyz[2], xyz[3]);
@@ -203,7 +222,7 @@ static int fxls_fetch(struct sensor_lowerhalf_s *lower,
   data.x           = ((float)rx * FXLS_G_TO_MPS2) / FXLS_LSB_PER_G;
   data.y           = ((float)ry * FXLS_G_TO_MPS2) / FXLS_LSB_PER_G;
   data.z           = ((float)rz * FXLS_G_TO_MPS2) / FXLS_LSB_PER_G;
-  data.temperature = 25.0f + (float)(int8_t)raw_tmp;
+  data.temperature = (tmp_ret == OK) ? (25.0f + (float)(int8_t)raw_tmp) : NAN;
   data.status      = 0;
 
   memcpy(buffer, &data, sizeof(data));
@@ -258,11 +277,23 @@ int fxls8964af_uorb_register(struct i2c_master_s *i2c, int devno)
       return -ENODEV;
     }
 
-  /* Leave hardware configured in Active +/-2g 100Hz mode; worker starts on subscribe */
+  /* Verify initial configuration writes succeed before registering uORB node */
 
-  (void)fxls_write_reg(priv, FXLS_REG_SENS_CONFIG1, 0x00u);
-  (void)fxls_write_reg(priv, FXLS_REG_SENS_CONFIG3, FXLS_ODR_100HZ);
-  (void)fxls_write_reg(priv, FXLS_REG_SENS_CONFIG1, FXLS_SENS_CFG1_ACTIVE);
+  ret = fxls_write_reg(priv, FXLS_REG_SENS_CONFIG1, 0x00u);
+  if (ret == OK)
+    {
+      ret = fxls_write_reg(priv, FXLS_REG_SENS_CONFIG3, FXLS_ODR_100HZ);
+    }
+  if (ret == OK)
+    {
+      ret = fxls_write_reg(priv, FXLS_REG_SENS_CONFIG1, FXLS_SENS_CFG1_ACTIVE);
+    }
+  if (ret < 0)
+    {
+      serr("ERROR: FXLS8964AF initial config failed: %d\n", ret);
+      kmm_free(priv);
+      return ret;
+    }
 
   priv->lower.type    = SENSOR_TYPE_ACCELEROMETER;
   priv->lower.nbuffer = 1;

@@ -116,6 +116,15 @@
 #define MCXW72_RGPIO_PTOR(base)     ((base) + 0x4Cu)
 #define MCXW72_RGPIO_PDIR(base)     ((base) + 0x50u)
 #define MCXW72_RGPIO_PDDR(base)     ((base) + 0x54u)
+#define MCXW72_RGPIO_ICR(base, pin) ((base) + 0x80u + ((uint32_t)(pin) * 4u))
+#define MCXW72_RGPIO_ISFR0(base)    ((base) + 0x120u)
+#define MCXW72_RGPIO_ISFR1(base)    ((base) + 0x124u)
+
+#define MCXW72_RGPIO_ICR_IRQC_OFF    (0x0u << 16)
+#define MCXW72_RGPIO_ICR_IRQC_RISING (0x9u << 16)
+#define MCXW72_RGPIO_ICR_IRQC_FALL   (0xAu << 16)
+#define MCXW72_RGPIO_ICR_IRQC_EITHER (0xBu << 16)
+#define MCXW72_RGPIO_ICR_ISF         (1u << 24)
 
 /* LPUART Registers */
 
