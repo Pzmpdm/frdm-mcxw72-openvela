@@ -23,7 +23,8 @@ Co-designed with **Codex Astra (`gpt-6.3-astra`)** after Phase 3 passed Round 5 
   2. **Bitrate IOCTL (`SIOCGCANBITRATE` / `SIOCSCANBITRATE`)**: Enable `CONFIG_NETDEV_IOCTL` + `CONFIG_NETDEV_CAN_BITRATE_IOCTL` supporting qualified nominal bitrates **125, 250, 500 (default, 75% SP), and 1000 kbit/s** (`struct can_ioctl_data_s`, kbit/s + integer sample-point %). `GET` returns effective config; `SET` succeeds while `DOWN`, returns `-EBUSY` while `UP`, rejects unsupported values without mutating prior config, and applies validated timing on next `ifup`.
 - **Definition of Done (DoD)**:
   - **Renode**: Poll waiter wakes once on forced-DOWN; successful rollback emits no false DOWN; direct `ifup` still recovers; all 4 bitrates round-trip and update `CTRL1`; invalid/UP `SET` rejected; negative controls fail as expected.
-  - **Physical FRDM-MCXW72**: Bitrate `GET`/`SET` + `ifup`/`ifdown` across 125/250/500/1000 kbit/s, `CTRL1` register readback verification, restore 500 kbit/s, zero BusFaults/resets.
+  - **Physical FRDM-MCXW72**: Bitrate `GET`/`SET` + `ifup`/`ifdown` across all 4 qualified rates (`125/250/500/1000 kbit/s`), `CTRL1` register readback (`PRESDIV = 23/11/5/2`) at every rate, restore `500 kbit/s`, zero BusFaults/resets.
+  - **Upstream blocking-receive caveat (`m-01`)**: Upstream NuttX `nuttx/net/can/can_recvmsg.c` subscribes only to `CAN_NEWDATA | CAN_POLL` and does not subscribe to `NETDEV_DOWN`. Consequently, a forced-DOWN carrier-loss transition reliably wakes `poll()`/`select()` waiters with `POLLHUP | POLLERR`, whereas an indefinite blocking `recv()`/`read()` requires `SO_RCVTIMEO` or `poll()`/`select()` (zero upstream edits invariant preserved).
 
 ### Milestone 2 — `4B.1`: `TPM0` 3-Channel RGB PWM Driver (`/dev/pwm0`) (Mandatory)
 
@@ -33,7 +34,8 @@ Co-designed with **Codex Astra (`gpt-6.3-astra`)** after Phase 3 passed Round 5 
   - `renode/peripherals/NXP_TPM.cs`, `renode/mcxw727c.repl`, `renode/verify_openvela_phase4.py`
 - **DoD**:
   - **Renode**: Verify prescaler, `MOD`, `CnV` active-low conversion across 0%/25%/50%/75%/100%, independent RGB channel updates, stop/restart -> deterministic OFF, invalid channel/frequency rejection, and GPIO/PWM ownership isolation.
-  - **Physical FRDM-MCXW72**: Red/Green/Blue individual illumination, smooth brightness ramp, D14 independent LED control, deterministic OFF after stop/reboot (visual verification; optional oscilloscope measurement).
+  - **Boot vs PWM D13 ownership contract (M-02 resolution)**: To preserve the Phase 3 baseline (`frdm-mcxw72:full` green boot indicator), `mcxw72_bringup.c` leaves D13 Green illuminated at boot/reboot while `/dev/pwm0` is unopened (`mcxw72_tpm0_owns_d13() == false`). Opening `/dev/pwm0` atomically claims D13 under IRQ lock and drives `PTA19/20/21` deterministically OFF (HIGH), `PWMIOC_STOP` and `close()` guarantee deterministic D13 OFF, and D14 User Blue (`PTC1`) remains independently controllable at all times.
+  - **Physical FRDM-MCXW72**: Register/pinmux readback (`TPM0` `SC`/`MOD`/`CnSC`/`CnV` at 1 kHz 25/50/75% and post-stop `SC=0`/`CnV=0`), `pwmctl test`, `pwmctl race` concurrent D13/D14 stress test, and `pwmctl ramp` execution (optical/human visual inspection and oscilloscope waveform capture are optional bench additions and explicitly distinguished from automated register/VCOM verification).
 
 ### Milestone 3 — `4A.2`: `FlexCAN0` CAN-FD with BRS (Mandatory, Electrically Provisional)
 

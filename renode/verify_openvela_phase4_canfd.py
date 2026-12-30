@@ -6,15 +6,20 @@ Verifies frdm-mcxw72:canfd against external CANEchoPeer on canHub (NO internal l
     CTRL2.ISOCANFDEN=1, FDCTRL=0x80039200 (FDRATE=1, MBDSR0=3, TDCEN=1, TDCOFF=18),
     CBT.BTF=1 (500 kbps nominal), FDCBT FPRESDIV=1 (2000 kbps data @ 75% SP)
   - SIOCGCANBITRATE / SIOCSCANBITRATE dual nominal + data phase (500/2000, 500/4000,
-    250/1000, restore 500/2000) + negative controls (EBUSY while UP, EINVAL on
-    data < arbi or unsupported 3000 kbps or bad SP)
+    restore 500/2000) + negative controls (EBUSY while UP, EINVAL on data < arbi,
+    unsupported 3000 kbps, and u16 overflow 66036)
   - All 16 legal ISO CAN-FD payload lengths (0..8, 12, 16, 20, 24, 32, 48, 64 B)
     alternating Std (11-bit) & Ext (29-bit) and BRS ON & OFF, byte-for-byte verified
   - Classic CAN coexistence (0x350 -> 0x351) on the FD-enabled interface
-  - Negative control: illegal CAN-FD RTR (0x360) rejected, never escapes onto CANHub
-  - TX saturation backpressure across 5 FD frames exceeding the 3 FD TX MBs (MB4..6)
-    with TxHold=true -> PendingTxCount == 3 -> FlushPendingTx -> all 5 echoed cleanly
-  - Forced-DOWN R5-01 poll notification & direct ifup recovery under CAN-FD
+  - Negative control (m-02): illegal CAN-FD RTR (0x360) rejected by driver BEFORE
+    touching hardware MB (IllegalFdRtrDropCount == 0 & never escapes onto CANHub)
+  - M-03 Scenario A: Successful freeze rollback UNDER ACTIVE 3-MB FD SATURATION
+    (TxHold=true, 3 occupied MBs + 2 queued senders -> FailFreezeAck=true ifdown
+    rolls back cleanly -> FlushPendingTx delivers ALL 5 FD frames with zero loss)
+  - M-03 Scenario B: Forced-DOWN UNDER ACTIVE 3-MB FD SATURATION (TxHold=true,
+    3 occupied MBs + 2 queued senders + pollwait -> double freeze/exit failure wakes
+    poll() with POLLERR|POLLHUP, unblocks queued senders with error, prevents stale
+    frames from escaping onto CANHub, and recovers immediately via direct ifup)
 """
 
 import os
@@ -64,14 +69,14 @@ sysbus.mculink_vcom Inject "canctl set 500 75 4000 75"
 emulation RunFor "0.12"
 sysbus.mculink_vcom Inject "ifdown can0"
 emulation RunFor "0.12"
-# Invalid: data < arbi (1000 arbi, 500 data) & unsupported 3000 kbps
 sysbus.mculink_vcom Inject "canctl set 1000 75 500 75"
 emulation RunFor "0.12"
 sysbus.mculink_vcom Inject "canctl set 500 75 3000 75"
 emulation RunFor "0.12"
+sysbus.mculink_vcom Inject "canctl set 66036 75 2000 75"
+emulation RunFor "0.12"
 sysbus.mculink_vcom Inject "canctl get"
 emulation RunFor "0.12"
-# Valid 500 / 4000 kbps -> FPRESDIV=0
 sysbus.mculink_vcom Inject "canctl set 500 75 4000 75"
 emulation RunFor "0.12"
 sysbus.mculink_vcom Inject "ifup can0"
@@ -82,7 +87,6 @@ echo "REG_FDCBT_4M"
 sysbus.can0 ReadDoubleWord 0xC04
 sysbus.mculink_vcom Inject "ifdown can0"
 emulation RunFor "0.12"
-# Restore 500 / 2000 kbps
 sysbus.mculink_vcom Inject "canctl set 500 75 2000 75"
 emulation RunFor "0.12"
 sysbus.mculink_vcom Inject "ifup can0"
@@ -92,9 +96,11 @@ emulation RunFor "0.12"
 echo "STAGE_BEGIN_FD_ALL16"
 sysbus.mculink_vcom Inject "canctl fdtest peer"
 emulation RunFor "1.2"
+echo "ILLEGAL_FDRTR_DROPS"
+sysbus.can0 IllegalFdRtrDropCount
 
-# 4. FD TX saturation backpressure across 5 frames (> 3 FD TX MBs)
-echo "STAGE_BEGIN_FD_SATURATION"
+# 4. M-03 Scenario A: Successful freeze rollback UNDER ACTIVE 3-MB FD SATURATION
+echo "STAGE_BEGIN_FD_SAT_ROLLBACK"
 sysbus.mculink_vcom Inject "candump -n 5 can0 &"
 emulation RunFor "0.1"
 sysbus.can0 TxHold true
@@ -108,21 +114,48 @@ sysbus.mculink_vcom Inject "cansend can0 506##13132333435363738393A3B3C &"
 emulation RunFor "0.08"
 sysbus.mculink_vcom Inject "cansend can0 508##14142434445464748494A4B4C &"
 emulation RunFor "0.08"
-echo "FD_PENDING_TX"
+echo "FD_PENDING_TX_A"
 sysbus.can0 PendingTxCount
+# Inject freeze-entry failure WHILE all 3 FD TX MBs are held and 2 senders are queued!
+sysbus.can0 FailFreezeAck true
+sysbus.mculink_vcom Inject "ifdown can0"
+emulation RunFor "0.25"
+sysbus.can0 FailFreezeAck false
+sysbus.mculink_vcom Inject "canctl fdowncount"
+emulation RunFor "0.1"
+# Flush held TX MBs: ALL 5 frames (3 occupied + 2 queued) MUST survive rollback & arrive intact!
 sysbus.can0 FlushPendingTx
-emulation RunFor "0.4"
+emulation RunFor "0.5"
 
-# 5. Forced-DOWN R5-01 poll notification & direct ifup recovery under CAN-FD
-echo "STAGE_BEGIN_FD_FORCED_DOWN"
+# 5. M-03 Scenario B: Forced-DOWN UNDER ACTIVE 3-MB FD SATURATION + clean direct ifup recovery
+echo "STAGE_BEGIN_FD_SAT_FORCED_DOWN"
 sysbus.mculink_vcom Inject "canctl pollwait 3000 &"
 emulation RunFor "0.1"
+sysbus.can0 TxHold true
+sysbus.mculink_vcom Inject "cansend can0 530##1AA0000000000000000000001"
+emulation RunFor "0.06"
+sysbus.mculink_vcom Inject "cansend can0 532##1AA0000000000000000000002"
+emulation RunFor "0.06"
+sysbus.mculink_vcom Inject "cansend can0 534##1AA0000000000000000000003"
+emulation RunFor "0.06"
+sysbus.mculink_vcom Inject "cansend can0 536##1BB0000000000000000000004 &"
+emulation RunFor "0.08"
+sysbus.mculink_vcom Inject "cansend can0 538##1BB0000000000000000000005 &"
+emulation RunFor "0.08"
+echo "FD_PENDING_TX_B"
+sysbus.can0 PendingTxCount
+# Inject double freeze/exit failure WHILE saturated + queued senders blocked!
 sysbus.can0 FailFreezeAck true
 sysbus.can0 FailFreezeExit true
 sysbus.mculink_vcom Inject "ifdown can0"
 emulation RunFor "0.35"
+sysbus.mculink_vcom Inject "canctl fdowncount"
+emulation RunFor "0.1"
+sysbus.mculink_vcom Inject "ifconfig"
+emulation RunFor "0.15"
 sysbus.can0 FailFreezeAck false
 sysbus.can0 FailFreezeExit false
+sysbus.can0 TxHold false
 sysbus.mculink_vcom Inject "ifup can0"
 emulation RunFor "0.15"
 sysbus.mculink_vcom Inject "candump -n 1 can0 &"
@@ -180,10 +213,12 @@ def main() -> int:
     st_init = vcom_text(st_init_raw)
     st_br_raw = extract_stage(out, "FD_BITRATE")
     st_br = vcom_text(st_br_raw)
-    st_all16 = vcom_text(extract_stage(out, "FD_ALL16"))
-    st_sat_raw = extract_stage(out, "FD_SATURATION")
-    st_sat = vcom_text(st_sat_raw)
-    st_fdown = vcom_text(extract_stage(out, "FD_FORCED_DOWN"))
+    st_all16_raw = extract_stage(out, "FD_ALL16")
+    st_all16 = vcom_text(st_all16_raw)
+    st_sat_a_raw = extract_stage(out, "FD_SAT_ROLLBACK")
+    st_sat_a = vcom_text(st_sat_a_raw)
+    st_sat_b_raw = extract_stage(out, "FD_SAT_FORCED_DOWN")
+    st_sat_b = vcom_text(st_sat_b_raw)
 
     mcr = parse_int(st_init_raw, "REG_MCR")
     ctrl2 = parse_int(st_init_raw, "REG_CTRL2")
@@ -191,13 +226,16 @@ def main() -> int:
     fdctrl = parse_int(st_init_raw, "REG_FDCTRL")
     fdcbt = parse_int(st_init_raw, "REG_FDCBT")
     fdcbt_4m = parse_int(st_br_raw, "REG_FDCBT_4M")
-    pend_tx = parse_int(st_sat_raw, "FD_PENDING_TX")
+    illegal_hw_drops = parse_int(st_all16_raw, "ILLEGAL_FDRTR_DROPS")
+    pend_tx_a = parse_int(st_sat_a_raw, "FD_PENDING_TX_A")
+    pend_tx_b = parse_int(st_sat_b_raw, "FD_PENDING_TX_B")
 
     sat_ids = [0x501, 0x503, 0x505, 0x507, 0x509]
-    sat_rx_ok = all(re.search(rf"can0\s+{cid:03X}\s+\[12\]", st_sat) for cid in sat_ids)
+    sat_rx_ok = all(re.search(rf"can0\s+{cid:03X}\s+\[12\]", st_sat_a) for cid in sat_ids)
 
-    m_poll = re.search(r"canctl pollwait DONE ret=(\d+) revents=0x([0-9a-fA-F]+)", st_fdown)
+    m_poll = re.search(r"canctl pollwait DONE ret=(\d+) revents=0x([0-9a-fA-F]+)", st_sat_b)
     poll_ok = bool(m_poll) and int(m_poll.group(1)) == 1 and ((int(m_poll.group(2), 16) & 0x18) == 0x18)
+    no_stale_escape = ("id=0x536" not in peer_text) and ("id=0x538" not in peer_text) and ("id=0x530" not in peer_text)
 
     checks = [
         ("Renode exited cleanly (rc == 0)", proc.returncode == 0),
@@ -209,27 +247,32 @@ def main() -> int:
          ((ctrl2 & (1 << 12)) != 0) and ((cbt & (1 << 31)) != 0) and
          ((fdctrl & (1 << 31)) != 0) and (((fdctrl >> 16) & 3) == 3) and ((fdctrl & (1 << 15)) != 0) and
          (((fdcbt >> 20) & 0x3FF) == 1)),
-        ("Dual bitrate IOCTL: UP EBUSY(16), invalid data<arbi & 3000k EINVAL(22), 500/4000 -> FPRESDIV=0",
+        ("Dual bitrate IOCTL: UP EBUSY(16), invalid data<arbi/3000k/u16-overflow EINVAL(22), 500/4000 -> FPRESDIV=0",
          ("canctl set ERROR: errno=16" in st_br) and
-         (st_br.count("canctl set ERROR: errno=22") >= 2) and
+         (st_br.count("canctl set ERROR: errno=22") >= 3) and
          ("can0 bitrate=500 samplep=75 data_bitrate=4000 data_samplep=75" in st_br) and
          (((fdcbt_4m >> 20) & 0x3FF) == 0)),
-        ("All 16 legal ISO CAN-FD lengths (0..64B, Std+Ext, BRS ON+OFF) verified end-to-end vs external peer",
+        ("All 16 legal ISO CAN-FD lengths (0..64B, alternating Std/Ext & BRS ON/OFF) verified vs external peer",
          ("fdtest ALL16_LENGTHS failed=0" in st_all16) and
          bool(re.search(r"len=64\s+data=[0-9A-F]{128}\s+fd=True\s+brs=True", peer_text)) and
          bool(re.search(r"len=48\s+data=[0-9A-F]{96}\s+fd=True\s+brs=False", peer_text))),
         ("Classic CAN coexistence (0x350 -> 0x351) works alongside CAN-FD on can0",
          ("fdtest CLASSIC_COEX OK id=0x351" in st_all16) and
          ("id=0x350 ext=False rtr=False len=4 data=CAFE1234 fd=False brs=False" in peer_text)),
-        ("Negative control: illegal CAN-FD RTR (0x360) rejected and NEVER escapes onto CANHub",
+        ("m-02: Illegal CAN-FD RTR (0x360) rejected in driver BEFORE HW MB (IllegalFdRtrDropCount==0, never on bus)",
+         ("ERROR: FlexCAN0 rejected illegal CAN-FD RTR" in st_all16) and
          ("fdtest FD_RTR_REJECT OK" in st_all16) and
          ("fdtest SUMMARY mode=peer failed=0" in st_all16) and
+         (illegal_hw_drops == 0) and
          ("id=0x360" not in peer_text)),
-        ("FD TX saturation: 3/3 FD TX MBs filled (PendingTxCount==3) & all 5 12B BRS frames echoed cleanly",
-         (pend_tx == 3) and sat_rx_ok),
-        ("Forced-DOWN under CAN-FD wakes poll() (POLLERR|POLLHUP) & direct ifup recovers 12B BRS 510->511",
-         poll_ok and ("ifup can0...OK" in st_fdown) and
-         bool(re.search(r"can0\s+511\s+\[12\]\s+DE\s+AD\s+BE\s+EF\s+CA\s+FE\s+BA\s+BE\s+11\s+22\s+33\s+44", st_fdown))),
+        ("M-03A: Successful freeze rollback UNDER active 3-MB FD saturation preserves all 5 frames (forced_down_count==0)",
+         (pend_tx_a == 3) and ("can0 forced_down_count=0" in st_sat_a) and sat_rx_ok),
+        ("M-03B: Forced-DOWN UNDER active 3-MB FD saturation wakes poll() (0x18), rejects queued frames (0 stale escape) & recovers 510->511",
+         (pend_tx_b == 3) and poll_ok and ("can0 forced_down_count=1" in st_sat_b) and
+         bool(re.search(r"can0.*DOWN\s+mtu\s+72", st_sat_b)) and
+         ("write: Error" in st_sat_b) and no_stale_escape and
+         ("ifup can0...OK" in st_sat_b) and
+         bool(re.search(r"can0\s+511\s+\[12\]\s+DE\s+AD\s+BE\s+EF\s+CA\s+FE\s+BA\s+BE\s+11\s+22\s+33\s+44", st_sat_b))),
     ]
 
     print("\n=== PHASE 4A.2 (ISO CAN-FD) VERIFICATION SUMMARY ===")
@@ -242,7 +285,8 @@ def main() -> int:
     if failed:
         print(f"\nFAILED: {failed}/{len(checks)} checks failed "
               f"(mcr=0x{mcr:x} ctrl2=0x{ctrl2:x} cbt=0x{cbt:x} fdctrl=0x{fdctrl:x} "
-              f"fdcbt=0x{fdcbt:x} fdcbt_4m=0x{fdcbt_4m:x} pend_tx={pend_tx})")
+              f"fdcbt=0x{fdcbt:x} fdcbt_4m=0x{fdcbt_4m:x} drops={illegal_hw_drops} "
+              f"pend_a={pend_tx_a} pend_b={pend_tx_b} no_stale={no_stale_escape})")
         return 1
 
     print(f"\nALL {len(checks)}/{len(checks)} PHASE 4A.2 (ISO CAN-FD) CHECKS PASSED!")

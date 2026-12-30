@@ -1,25 +1,24 @@
 # FRDM-MCXW72 Real-Hardware Verification Record
 
-Reproducible real-silicon verification record for the **openvela (Apache NuttX)** out-of-tree port (`frdm-mcxw72:full`) running on a physical **NXP FRDM-MCXW72** (`MCXW727CMFTBT`, Arm Cortex-M33 @ 96 MHz).
+Reproducible real-silicon verification record for the **openvela (Apache NuttX)** out-of-tree port (`frdm-mcxw72:full` & `frdm-mcxw72:canfd`) running on a physical **NXP FRDM-MCXW72** (`MCXW727CMFTBT`, Arm Cortex-M33 @ 96 MHz).
 
 ## Hardware & Environment
 
 - **Board**: NXP FRDM-MCXW72 (`MCXW727CMFTBT`, Cortex-M33 r0p4, `VTref = 3.300 V`)
 - **Debug Probe**: On-board MCU-Link (SEGGER J-Link MCU-Link V1, `S/N: 1063531518`, SWD @ `4000 kHz`, device `MCXW727C_M33_0`)
 - **Console**: `/dev/cu.usbmodem0010635315181` (`LPUART1`, `115200 8N1`)
-- **Firmware Artifact**: `out/frdm_mcxw72_full/nuttx.bin` (`327,624` bytes, SHA-256 `1b49a4a66f275c97ae6fff2962a263ac813e9ebeba42977c4ae74a6c27ecd79c`)
+- **Firmware Artifact (`full`)**: `out/frdm_mcxw72_full/nuttx.bin` (`328,560` bytes, SHA-256 `b7d6731a8905fc542e0682b78d1b33c0de389f0262eb8791af90644a70eac81a`)
 - **Flash Safety**: Flashed via hardened MCP `jlink_safe_flash` strictly to CM33_0 application region (`0x00000000`, ELF-to-BIN match + `loadbin` + `verifybin` verified byte-for-byte, `fpb_clear_verified=true`, `nbu_access_requested=false`). No mass-erase executed; factory NBU radio firmware (`0x48800000`) and external SPI NOR Flash (`/dev/mtd0`) contents untouched.
 
 ## Reproduction Commands
 
 ```bash
-# 1. Build full configuration
+# 1. Build full (Classic CAN) and canfd (ISO CAN-FD) configurations
 ./scripts/build_mcxw72.sh full build
+./scripts/build_mcxw72.sh canfd build
 
-# 2. Flash CM33_0 application safely (either via blhost ISP or J-Link loadbin @ 0x00000000)
+# 2. Flash CM33_0 application safely (either via blhost ISP or MCP jlink_safe_flash)
 #    blhost:  ./scripts/flash_mcxw72.sh out/frdm_mcxw72_full/nuttx.bin
-#    J-Link:  JLinkExe -NoGui 1 -ExitOnError 1 -AutoConnect 1 -device MCXW727C_M33_0 \
-#               -if SWD -speed 4000 -CommandFile <loadbin+verifybin @ 0x00000000>
 
 # 3. Run automated non-destructive real-hardware verification
 .venv/bin/python scripts/verify_hardware_mcxw72.py --port /dev/cu.usbmodem0010635315181
@@ -34,21 +33,21 @@ Reproducible real-silicon verification record for the **openvela (Apache NuttX)*
 | 3 | `/dev` device nodes | `buttons`, `console`, `i2c1`, `mtd0` (`MX25R6435F` 8 MiB device registration), `null`, `pwm0`, `timer0`, `ttyS0`, `uorb/`, `usensor`, `userleds`, `watchdog0`, `zero` | PASS |
 | 4 | `/dev/uorb` topics | `sensor_accel0`, `sensor_light0` | PASS |
 | 5 | `LPI2C1` 100 kHz scan | `i2c dev -b 1 0x18 0x1a` detected `0x19` (`FXLS8964AF`) | PASS |
-| 6 | `uORB sensor_accel0` | `norm(a) = 10.37 m/s^2`, `temperature:23.0 °C` (`1/1`) | PASS |
-| 7 | `uORB sensor_light0` | `LPADC0` + `ALS-PT19` valid lux sample (`417.40 lux`, `1/1`) | PASS |
+| 6 | `uORB sensor_accel0` | `norm(a) = 10.42 m/s^2`, `temperature:23.0 °C` (`1/1`) | PASS |
+| 7 | `uORB sensor_light0` | `LPADC0` + `ALS-PT19` valid lux sample (`1/1`) | PASS |
 | 8 | `LPTMR0 /dev/timer0` | 32.768 kHz XTAL (`CCM32K_STATUS == 0x05`), 3 signals, `Finished` | PASS |
 | 9 | `FlexCAN0 can0` lifecycle | `ifup can0...OK` (`RUNNING`) -> `ifdown can0...OK` (`DOWN`) -> `ifup can0...OK` (`RUNNING`), `NETDEV_STATISTICS` active, zero faults | PASS |
-| 10 | `FlexCAN0` Phase 4A.1 bitrate ioctl | `canctl get` (`500/75`) -> `EBUSY (16)` while UP -> `EINVAL (22)` on 333 kbps -> `125/75` -> `1000/87` -> restore `500/75`; allowlisted J-Link `CTRL1 (0x4003B004) = 0x05630005` (`PRESDIV = 5`) | PASS |
-| 11 | `TPM0` Phase 4B.1 RGB PWM (`/dev/pwm0`) | `pwmctl test` (`failed=0`, invalid freq/ch/dup/duty rejected `EINVAL`, D13/D14 isolation) + `pwmctl ramp 1000 3 60` (`OK`); live J-Link `TPM0` readback @ `1 kHz 25/50/75%`: `SC=0x88`, `MOD=15999 (0x3E7F)`, `C0V=4000`, `C1V=8000`, `C2V=12000`, post-stop `SC=0x00000000`, `CnV=0` | PASS |
-| 12 | `WDOG0` Phase 4B.2 watchdog (`/dev/watchdog0`) | Stopped at boot (`active=0`), invalid `0`/`999999` ms rejected `EINVAL`, `wdogctl test 1500 6 300` sustained 6 keepalives (`last_left=1164 ms` @ `32.768 kHz/256 = 128 Hz`), clean `WDIOC_STOP` + `3.2 s` (`> 2x` timeout) observation with zero reset (`WDOG1` untouched) | PASS |
-| 13 | Free heap | `199,736 B` free / `210,432 B` total (`10,696 B` used) | PASS |
-| 14 | Continuous stability | Monotonic `cat /proc/uptime`: `2.88 s -> 31.51 s` (`+28.63 s`, zero boot banners / unintended resets) | PASS |
+| 10 | `FlexCAN0` Phase 4A.1 4-rate bitrate ioctl | `500/75` -> `EBUSY(16)` while UP -> `EINVAL(22)` on `333` & `66036` (u16 overflow) -> complete 4-rate DOWN/SET/UP/GET sweep with allowlisted J-Link `CTRL1 (0x4003B004)` readback at **all 4 rates**: `125 kbps = 0x17630005 (PRESDIV=23)`, `250 kbps = 0x0B630005 (PRESDIV=11)`, `1000 kbps @ 87% = 0x02690006 (PRESDIV=2)`, restored `500 kbps = 0x05630005 (PRESDIV=5)` | PASS |
+| 11 | `TPM0` Phase 4B.1 RGB PWM (`/dev/pwm0`) | `pwmctl test` (`failed=0`, invalid freq/ch/dup/duty rejected `EINVAL`, D13/D14 isolation), `pwmctl race` (`cycles=20, d13_glitches=0` concurrent `/dev/userleds` contention), `pwmctl ramp 1000 3 60` (`OK`); live J-Link `TPM0` readback @ `1 kHz 25/50/75%`: `SC=0x88`, `MOD=15999 (0x3E7F)`, `C0V=4000`, `C1V=8000`, `C2V=12000`, post-stop `SC=0x00000000`, `CnV=0`. *(Unattended bench run verified register/pinmux/isolation behavior; human optical inspection & oscilloscope capture are optional bench additions. D13 Green remains the boot indicator prior to opening `/dev/pwm0`, per Phase 4 plan M-02 contract.)* | PASS |
+| 12 | `WDOG0` Phase 4B.2 watchdog (`/dev/watchdog0`) | Stopped at boot (`active=0`), invalid `0`/`999999` ms rejected `EINVAL`, `wdogctl test 1500 6 300` sustained 6 keepalives (`last_left=1164 ms` @ `32.768 kHz/256 = 128 Hz`, ceiling-rounded ticks), clean `WDIOC_STOP` + `3.2 s` (`> 2x` timeout) observation with zero reset (`WDOG1` untouched) | PASS |
+| 13 | Free heap | `199,728 B` free / `210,424 B` total (`10,696 B` used) | PASS |
+| 14 | Continuous stability | Monotonic `cat /proc/uptime`: `2.77 s -> 35.68 s` (`+32.91 s`, zero boot banners / unintended resets) | PASS |
 
-> **Scope note**: On-board `FlexCAN0` bidirectional CAN frame exchange requires an external CAN bus transceiver/peer on **`J21`** (`CANH`/`CANL`); controller bring-up, `UP -> DOWN -> UP` register lifecycle, and `SIOCGCANBITRATE`/`SIOCSCANBITRATE` + `CTRL1` register programming are verified on physical silicon, while full multi-frame bidirectional Standard/Extended/RTR/exhaustion/saturation/freeze-rollback/direct-recovery/R5-01 poll notification CAN bus exchange, `TPM0` register/pinmux/D13-isolation, and `WDOG0` expiry-reset (`ResetCount == 1`) assertions are verified deterministically in `renode/verify_openvela_phase3.py` (`24/24 PASS`) and `renode/verify_openvela_phase4.py` (`20/20 PASS`, `74/74` across all 5 Renode suites).
+> **Scope note**: On-board `FlexCAN0` bidirectional external-bus CAN frame exchange requires an external CAN bus transceiver/peer on **`J21`** (`CANH`/`CANL`); controller bring-up, `UP -> DOWN -> UP` lifecycle, and all 4 nominal bitrates + `CTRL1` readbacks are verified on physical silicon. Full multi-frame external-peer CAN exchange, forced-DOWN carrier notification (`poll()`/`select()` wakes with `POLLHUP|POLLERR`; note upstream `nuttx/net/can/can_recvmsg.c` subscribes only to `CAN_NEWDATA|CAN_POLL`, so indefinite blocking `recv()` requires `SO_RCVTIMEO` or `poll()`), `TPM0` pinmux/D13-isolation, and `WDOG0` expiry-reset (`ResetCount == 1`) are verified deterministically in `renode/verify_openvela_phase3.py` (`24/24 PASS`) and `renode/verify_openvela_phase4.py` (`20/20 PASS`, **`74/74`** across all 5 Renode suites).
 
 ## Phase 4A.2 ISO CAN-FD Real-Silicon Qualification (`frdm-mcxw72:canfd`)
 
-- **Firmware Artifact**: `out/frdm_mcxw72_canfd/nuttx.bin` (`326,564` bytes, SHA-256 `02db432b1b2bc9a508b0a6b29e221128c65d53de5a0331958c42dd581ce72704`), flashed via hardened MCP `jlink_safe_flash` (`fpb_clear_verified=true`, `nbu_access_requested=false`).
+- **Firmware Artifact**: `out/frdm_mcxw72_canfd/nuttx.bin` (`330,852` bytes, SHA-256 `82c0d3f0e692268521e89c34421ff2f29eecbda922e5bd89c3b44d71b099d3c7`), flashed via hardened MCP `jlink_safe_flash` (`fpb_clear_verified=true`, `nbu_access_requested=false`).
 - **Normal Bus-Mode Register Readback (allowlisted J-Link)**:
   - `MCR (0x4003B000) = 0x00830806` (`FDEN=1`, `MAXMB=6` -> `7 x 72B` MBs in 512 B MB RAM, `IRMQ=1`, `SRXDIS=1`)
   - `CTRL1 (0x4003B004) = 0x05630005` (`LPB=0`, `PRESDIV=5`)
@@ -56,7 +55,8 @@ Reproducible real-silicon verification record for the **openvela (Apache NuttX)*
   - `CBT (0x4003B050) = 0x80A11483` (`BTF=1`, `500 kbps @ 75% SP`)
   - `FDCTRL (0x4003BC00) = 0x80039200` (`FDRATE=1`, `MBDSR0=3` 64 B, `TDCEN=1`, `TDCOFF=18`)
   - `FDCBT (0x4003BC04) = 0x00111442` (`FPRESDIV=1`, `2000 kbps @ 75% SP`)
-- **Dual Nominal + Data Bitrate IOCTL**: `500/2000` default -> `EBUSY (16)` while UP -> `EINVAL (22)` on `1000/500` (`data < arbi`) & `500/3000` (unsupported) -> `500/4000` OK -> restore `500/2000`.
+- **Dual Nominal + Data Bitrate IOCTL**: `500/2000` default -> `EBUSY (16)` while UP -> `EINVAL (22)` on `1000/500` (`data < arbi`), `500/3000` (unsupported), & `66036` (u16 overflow) -> `500/4000` OK -> restore `500/2000`.
 - **Internal Hardware Loopback 64-Byte Datapath (`canctl loopback 1`, `CTRL1=0x05631005 LPB=1`, `FDCTRL=0x80030000 TDCEN=0`)**:
-  - `canctl fdtest loopback`: **ALL 16 legal ISO CAN-FD lengths (`0..8, 12, 16, 20, 24, 32, 48, 64` B, Std + Ext, BRS ON + OFF)** passed (`ALL16_LENGTHS failed=0`), Classic CAN coexistence (`0x350`) passed (`CLASSIC_COEX OK`), illegal FD-RTR (`0x360`) rejected (`FD_RTR_REJECT OK`), zero IOB leaks (`free = 199,720 B / 210,272 B`).
-- **Qualification Tier Note**: External-bus electrical CAN-FD qualification on **`J21`** (at 2–4 Mbps across physical `TJA1462AT` transceiver + wiring) is **explicitly deferred** until a second physical CAN-FD peer is connected; full external-peer CAN-FD verification (zero loopback) passes `9/9` in `renode/verify_openvela_phase4_canfd.py` (`71/71` across all 5 Renode suites).
+  - `canctl fdtest loopback`: all 16 legal ISO CAN-FD lengths (`0..8, 12, 16, 20, 24, 32, 48, 64` B, alternating Std/Ext and BRS ON/OFF with 64 B BRS=1 and 48 B BRS=0) passed (`ALL16_LENGTHS failed=0`), Classic CAN coexistence (`0x350`) passed (`CLASSIC_COEX OK`), illegal FD-RTR (`0x360`) rejected in driver (`FD_RTR_REJECT OK`).
+  - **Multi-cycle memory stability**: 3 consecutive `canctl fdtest loopback` cycles showed identical `free` heap before and after every cycle (`199,600 -> 199,600 -> 199,600 -> 199,600 B`, `0 B` delta; no socket/buffer leak).
+- **Qualification Tier Note**: External-bus electrical CAN-FD qualification on **`J21`** (at 2–4 Mbps across physical `TJA1462AT` transceiver + wiring) is **explicitly deferred** until a second physical CAN-FD peer is connected; full external-peer CAN-FD verification (zero loopback, incl. successful freeze rollback & forced-DOWN recovery under active 3-MB saturation + `IllegalFdRtrDropCount == 0`) passes `9/9` in `renode/verify_openvela_phase4_canfd.py` (**`74/74`** across all 5 Renode suites).

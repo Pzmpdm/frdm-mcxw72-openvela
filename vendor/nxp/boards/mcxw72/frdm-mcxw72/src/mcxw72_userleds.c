@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include <nuttx/board.h>
+#include <nuttx/irq.h>
 #include <arch/board/board.h>
 
 #include "mcxw72_gpio.h"
@@ -72,7 +73,10 @@ void board_autoled_initialize(void)
 
 void board_autoled_on(int led)
 {
+  irqstate_t flags;
+
   mcxw72_leds_hw_init();
+  flags = up_irq_save();
   switch (led)
     {
       case LED_STARTED:
@@ -98,15 +102,20 @@ void board_autoled_on(int led)
       default:
         break;
     }
+  up_irq_restore(flags);
 }
 
 void board_autoled_off(int led)
 {
+  irqstate_t flags = up_irq_save();
+
   if ((led == LED_PANIC || led == LED_ASSERTION) &&
       !mcxw72_led_owned_by_pwm(BOARD_LED_RED))
     {
       mcxw72_gpio_write(MCXW72_PORTA, 21u, true);
     }
+
+  up_irq_restore(flags);
 }
 #endif
 
@@ -118,20 +127,31 @@ uint32_t board_userled_initialize(void)
 
 void board_userled(int led, bool ledon)
 {
-  mcxw72_leds_hw_init();
-  if (led >= 0 && led < BOARD_NLEDS && !mcxw72_led_owned_by_pwm(led))
-    {
-      /* Active-low: ledon=true drives pin LOW */
+  irqstate_t flags;
 
-      mcxw72_gpio_write(g_led_pins[led].port, g_led_pins[led].pin, !ledon);
+  mcxw72_leds_hw_init();
+  if (led >= 0 && led < BOARD_NLEDS)
+    {
+      /* Serialize ownership check + GPIO write atomically against TPM0 */
+
+      flags = up_irq_save();
+      if (!mcxw72_led_owned_by_pwm(led))
+        {
+          /* Active-low: ledon=true drives pin LOW */
+
+          mcxw72_gpio_write(g_led_pins[led].port, g_led_pins[led].pin, !ledon);
+        }
+      up_irq_restore(flags);
     }
 }
 
 void board_userled_all(uint32_t ledset)
 {
+  irqstate_t flags;
   int i;
 
   mcxw72_leds_hw_init();
+  flags = up_irq_save();
   for (i = 0; i < BOARD_NLEDS; i++)
     {
       if (!mcxw72_led_owned_by_pwm(i))
@@ -140,4 +160,5 @@ void board_userled_all(uint32_t ledset)
           mcxw72_gpio_write(g_led_pins[i].port, g_led_pins[i].pin, !on);
         }
     }
+  up_irq_restore(flags);
 }

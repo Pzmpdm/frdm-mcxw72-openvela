@@ -38,6 +38,8 @@ if(CONFIG_FRDM_MCXW72_PWMCTL)
     pwmctl
     STACKSIZE
     2048
+    INCLUDE_DIRECTORIES
+    ${NUTTX_CHIP_ABS_DIR}
     SRCS
     mcxw72_pwmctl.c)
 endif()

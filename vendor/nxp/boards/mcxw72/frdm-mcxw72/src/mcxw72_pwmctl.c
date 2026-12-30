@@ -11,6 +11,10 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +24,8 @@
 #include <nuttx/timers/pwm.h>
 #include <nuttx/leds/userled.h>
 
+#include "hardware/mcxw72_memorymap.h"
+
 static void print_usage(void)
 {
   printf("Usage:\n");
@@ -27,6 +33,7 @@ static void print_usage(void)
   printf("  pwmctl raw <freq_hz> <ch1_u16> <ch2_u16> <ch3_u16> [duration_ms]\n");
   printf("  pwmctl ramp <freq_hz> <steps> <step_ms>\n");
   printf("  pwmctl uled <hex_mask>\n");
+  printf("  pwmctl race\n");
   printf("  pwmctl test\n");
 }
 
@@ -277,6 +284,94 @@ static int run_selftest(void)
   return (failed == 0) ? 0 : 1;
 }
 
+static volatile bool g_race_stop = false;
+static volatile uint32_t g_race_d14_toggles = 0u;
+
+static void *uled_stress_thread(void *arg)
+{
+  int ufd = open("/dev/userleds", O_WRONLY);
+  bool on = true;
+  (void)arg;
+
+  if (ufd < 0)
+    {
+      return NULL;
+    }
+
+  while (!g_race_stop)
+    {
+      userled_set_t mask = on ? 0x0Fu : 0x00u;
+      if (ioctl(ufd, ULEDIOC_SETALL, (unsigned long)mask) == 0)
+        {
+          g_race_d14_toggles++;
+        }
+      on = !on;
+      sched_yield();
+    }
+
+  (void)ioctl(ufd, ULEDIOC_SETALL, (unsigned long)0x00u);
+  close(ufd);
+  return NULL;
+}
+
+static int run_race_test(void)
+{
+  const uint32_t d13_mask = (1u << 19) | (1u << 20) | (1u << 21);
+  volatile uint32_t *gpioa_pdor =
+    (volatile uint32_t *)MCXW72_RGPIO_PDOR(MCXW72_GPIOA_BASE);
+  pthread_t th;
+  int glitches = 0;
+  int cycle;
+
+  g_race_stop = false;
+  g_race_d14_toggles = 0u;
+  if (pthread_create(&th, NULL, uled_stress_thread, NULL) != 0)
+    {
+      printf("pwmctl race ERROR: pthread_create failed\n");
+      return 1;
+    }
+
+  for (cycle = 0; cycle < 20; cycle++)
+    {
+      int fd = open("/dev/pwm0", O_RDONLY);
+      int sample;
+
+      if (fd < 0)
+        {
+          glitches++;
+          break;
+        }
+
+      /* While /dev/pwm0 is open-and-stopped, D13 PDOR bits [21:19] MUST
+       * remain HIGH (111b = active-low OFF) despite concurrent userleds writes. */
+
+      for (sample = 0; sample < 20; sample++)
+        {
+          if (((*gpioa_pdor) & d13_mask) != d13_mask)
+            {
+              glitches++;
+            }
+          sched_yield();
+        }
+
+      (void)apply_raw(fd, 1000u, 0x4000u, 0x8000u, 0xC000u, true);
+      sched_yield();
+      (void)ioctl(fd, PWMIOC_STOP, 0);
+      if (((*gpioa_pdor) & d13_mask) != d13_mask)
+        {
+          glitches++;
+        }
+      close(fd);
+    }
+
+  g_race_stop = true;
+  pthread_join(th, NULL);
+
+  printf("pwmctl race SUMMARY: cycles=20 d14_ops=%lu d13_glitches=%d\n",
+         (unsigned long)g_race_d14_toggles, glitches);
+  return (glitches == 0 && g_race_d14_toggles > 0u) ? 0 : 1;
+}
+
 int main(int argc, char *argv[])
 {
   int fd;
@@ -291,6 +386,11 @@ int main(int argc, char *argv[])
   if (strcmp(argv[1], "test") == 0)
     {
       return run_selftest();
+    }
+
+  if (strcmp(argv[1], "race") == 0)
+    {
+      return run_race_test();
     }
 
   if (strcmp(argv[1], "uled") == 0)

@@ -75,6 +75,7 @@ namespace Antmicro.Renode.Peripherals.CAN
         }
 
         public int PendingTxCount => pendingTx.Count;
+        public int IllegalFdRtrDropCount { get; private set; }
 
         public int ActiveRtrMailboxCount
         {
@@ -112,6 +113,7 @@ namespace Antmicro.Renode.Peripherals.CAN
             TxHold = false;
             FailFreezeAck = false;
             FailFreezeExit = false;
+            IllegalFdRtrDropCount = 0;
             pendingTx.Clear();
             Array.Clear(mbRam, 0, mbRam.Length);
             for (int i = 0; i < rximr.Length; i++)
@@ -467,6 +469,7 @@ namespace Antmicro.Renode.Peripherals.CAN
 
             if (edl && rtr)
             {
+                IllegalFdRtrDropCount++;
                 this.Log(LogLevel.Warning, "CAN_FLEX> Dropped illegal FD-RTR TX in MB{0}", mbIdx);
                 mbRam[baseIdx + 0] = (cs & ~(0xFu << 24)) | (MbCodeTxInactive << 24);
                 return;

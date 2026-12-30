@@ -66,6 +66,9 @@ sysbus.mculink_vcom Inject "canctl set 333 75"
 emulation RunFor "0.12"
 sysbus.mculink_vcom Inject "canctl set 500 60"
 emulation RunFor "0.12"
+# m-04: reject uint16 truncation (66036 == 65536 + 500)
+sysbus.mculink_vcom Inject "canctl set 66036 75"
+emulation RunFor "0.12"
 sysbus.mculink_vcom Inject "canctl get"
 emulation RunFor "0.12"
 
@@ -115,6 +118,8 @@ sysbus.can0 FailFreezeAck true
 sysbus.mculink_vcom Inject "ifdown can0"
 emulation RunFor "0.25"
 sysbus.can0 FailFreezeAck false
+sysbus.mculink_vcom Inject "canctl fdowncount"
+emulation RunFor "0.1"
 
 # 4. R5-01: Double freeze/exit failure (forced DOWN) MUST wake poll() waiter with POLLERR|POLLHUP
 echo "STAGE_BEGIN_R501_FORCED_DOWN_POLL"
@@ -122,23 +127,34 @@ sysbus.can0 FailFreezeAck true
 sysbus.can0 FailFreezeExit true
 sysbus.mculink_vcom Inject "ifdown can0"
 emulation RunFor "0.35"
+sysbus.mculink_vcom Inject "canctl fdowncount"
+emulation RunFor "0.1"
 sysbus.mculink_vcom Inject "ifconfig"
 emulation RunFor "0.15"
 sysbus.can0 FailFreezeAck false
 sysbus.can0 FailFreezeExit false
 sysbus.mculink_vcom Inject "ifup can0"
 emulation RunFor "0.2"
+# Ordinary ifdown + ifup must NOT increment forced_down_count (exact-once check m-01)
+sysbus.mculink_vcom Inject "ifdown can0"
+emulation RunFor "0.12"
+sysbus.mculink_vcom Inject "canctl fdowncount"
+emulation RunFor "0.1"
+sysbus.mculink_vcom Inject "ifup can0"
+emulation RunFor "0.15"
 sysbus.mculink_vcom Inject "candump -n 1 can0 &"
 emulation RunFor "0.1"
 sysbus.mculink_vcom Inject "cansend can0 316#DEAD0002"
 emulation RunFor "0.25"
 
-# 5. Phase 4B.1: TPM0 RGB PWM (/dev/pwm0) selftest & negative controls
+# 5. Phase 4B.1: TPM0 RGB PWM (/dev/pwm0) selftest, negative controls & M-01 concurrency stress
 echo "STAGE_BEGIN_PWM_SELFTEST"
 sysbus.mculink_vcom Inject "ls /dev"
 emulation RunFor "0.12"
 sysbus.mculink_vcom Inject "pwmctl test"
 emulation RunFor "0.25"
+sysbus.mculink_vcom Inject "pwmctl race"
+emulation RunFor "0.5"
 
 # 6. Phase 4B.1: Live 1 kHz 25%/50%/75% register + ALT5 pinmux + D13/D14 isolation
 echo "STAGE_BEGIN_PWM_1KHZ"
@@ -229,6 +245,12 @@ sysbus.mculink_vcom Inject "wdogctl expire 200"
 emulation RunFor "0.9"
 echo "WDOG_RESETS_AFTER_EXPIRE"
 sysbus.wdog0 ResetCount
+echo "LED_GREEN_REBOOT"
+sysbus.gpioa.led_green State
+echo "LED_RED_REBOOT"
+sysbus.gpioa.led_red State
+echo "LED_BLUE_REBOOT"
+sysbus.gpioa.led_blue State
 sysbus.mculink_vcom Inject "uname -a"
 emulation RunFor "0.15"
 
@@ -353,6 +375,9 @@ def main() -> int:
     wdog_resets_boot = parse_int(st_wdog_raw, "WDOG_RESETS_BOOT")
     wdog_resets_stop = parse_int(st_wdog_raw, "WDOG_RESETS_AFTER_STOP")
     wdog_resets_exp = parse_int(st_wexp_raw, "WDOG_RESETS_AFTER_EXPIRE")
+    led_g_reboot = parse_bool(st_wexp_raw, "LED_GREEN_REBOOT")
+    led_r_reboot = parse_bool(st_wexp_raw, "LED_RED_REBOOT")
+    led_b_reboot = parse_bool(st_wexp_raw, "LED_BLUE_REBOOT")
 
     checks = [
         ("Renode exited cleanly (rc == 0)", proc.returncode == 0),
@@ -363,8 +388,8 @@ def main() -> int:
         ("4A.1: SIOCSCANBITRATE while UP rejected with EBUSY (errno=16), 500 kbps unchanged",
          ("canctl set ERROR: errno=16" in st_def) and
          (st_def.count("can0 bitrate=500 samplep=75") >= 2)),
-        ("4A.1: Invalid bitrate (333 kbps) & samplep (60%) rejected with EINVAL (errno=22)",
-         (st_sweep.count("canctl set ERROR: errno=22") >= 2) and
+        ("4A.1: Invalid bitrate (333 kbps), bad SP (60%) & u16 overflow (66036) rejected EINVAL (22)",
+         (st_sweep.count("canctl set ERROR: errno=22") >= 3) and
          ("can0 bitrate=500 samplep=75" in st_sweep)),
         ("4A.1: 125 kbps round-trip & CTRL1 PRESDIV == 23",
          ("can0 bitrate=125 samplep=75" in st_sweep) and (presdiv_of(c125) == 23)),
@@ -375,16 +400,19 @@ def main() -> int:
          (presdiv_of(c1000) == 2) and (((c1000 >> 16) & 0x7) == 1)),
         ("4A.1: Restore 500 kbps @ 75% SP & CTRL1 PRESDIV == 5 (PSEG2=3)",
          (presdiv_of(crest) == 5) and (((crest >> 16) & 0x7) == 3)),
-        ("4A.1: R5-01 successful freeze rollback emits NO false poll() wakeup",
-         ("canctl pollwait READY can0" in st_rb) and ("canctl pollwait DONE" not in st_rb)),
-        ("4A.1: R5-01 forced DOWN wakes blocked poll() with POLLERR|POLLHUP (0x18)",
-         poll_woke_down and bool(re.search(r"can0.*DOWN\s+mtu\s+16", st_fdown))),
+        ("4A.1: R5-01 successful freeze rollback emits NO false poll() wakeup (forced_down_count==0)",
+         ("canctl pollwait READY can0" in st_rb) and
+         ("canctl pollwait DONE" not in st_rb) and
+         ("can0 forced_down_count=0" in st_rb)),
+        ("4A.1: R5-01 forced DOWN wakes poll() with POLLERR|POLLHUP (0x18) & exact-once forced_down_count==1",
+         poll_woke_down and bool(re.search(r"can0.*DOWN\s+mtu\s+16", st_fdown)) and
+         (st_fdown.count("can0 forced_down_count=1") == 2)),
         ("4A.1: R5-01 direct ifup recovers bidirectional 316 -> 317 [4] DE AD 00 02",
          ("ifup can0...OK" in st_fdown) and
          ("id=0x316 ext=False rtr=False len=4 data=DEAD0002" in peer_text) and
          bool(re.search(r"can0\s+317\s+\[4\]\s+DE\s+AD\s+00\s+02", st_fdown))),
         # 4B.1 TPM0 RGB PWM
-        ("4B.1: /dev/pwm0 registered & pwmctl test negative controls + isolation PASS (failed=0)",
+        ("4B.1: /dev/pwm0 registered, negative controls PASS & M-01 concurrent D13/D14 stress race (0 glitches)",
          ("pwm0" in st_pwm_test) and
          ("freq=0 rejected EINVAL" in st_pwm_test) and
          ("freq=2MHz rejected EINVAL" in st_pwm_test) and
@@ -394,7 +422,8 @@ def main() -> int:
          ("duty>100% rejected EINVAL" in st_pwm_test) and
          ("1kHz 25/50/75% GET round-trip" in st_pwm_test) and
          ("live update 100/0/50%" in st_pwm_test) and
-         ("pwmctl test SUMMARY: failed=0" in st_pwm_test)),
+         ("pwmctl test SUMMARY: failed=0" in st_pwm_test) and
+         bool(re.search(r"pwmctl race SUMMARY: cycles=20 d14_ops=[1-9]\d* d13_glitches=0", st_pwm_test))),
         ("4B.1: Live 1 kHz 25%/50%/75% TPM0 regs exact (CMOD=1/PS=0, TOF=1, MOD=15999, CnSC=0x24, CnV=4000/8000/12000)",
          ("pwmctl RUNNING freq=1000" in st_pwm_1k) and
          ((sc_1k & 0x1F) == 0x08) and ((sc_1k & 0x80) != 0) and (mod_1k == 15999) and
@@ -426,9 +455,10 @@ def main() -> int:
          ("stopped cleanly" in st_wdog) and
          ("wdogctl test SUMMARY: failed=0" in st_wdog) and
          (wdog_resets_stop == 0)),
-        ("4B.2: Withheld keepalive triggers EXACTLY ONE clean reset (ResetCount==1) & boots back to NSH",
+        ("4B.2: Withheld keepalive triggers EXACTLY ONE clean reset (ResetCount==1), deterministic boot LED & NSH",
          ("wdogctl EXPIRE armed timeout=200 ms" in st_wexp) and
          (wdog_resets_exp == 1) and
+         (led_g_reboot is True) and (led_r_reboot is False) and (led_b_reboot is False) and
          ("NuttShell (NSH)" in st_wexp) and
          ("frdm-mcxw72" in st_wexp)),
     ]

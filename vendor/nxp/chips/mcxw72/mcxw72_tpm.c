@@ -231,15 +231,14 @@ static int mcxw72_tpm_setup(FAR struct pwm_lowerhalf_s *dev)
   irqstate_t flags;
   uint32_t i;
 
-  /* Claim exclusive ownership of D13 RGB pins before modifying pinmux */
+  /* Claim exclusive ownership of D13 RGB pins and drive pins deterministically
+   * OFF atomically under IRQ lock so a concurrent /dev/userleds writer cannot
+   * interleave between ownership check and GPIO write (M-01). */
 
   flags = up_irq_save();
   g_tpm0_owns_d13 = true;
-  up_irq_restore(flags);
-
-  /* Put D13 into deterministic OFF state while TPM0 is configured */
-
   mcxw72_tpm_d13_pins_off();
+  up_irq_restore(flags);
 
   /* Configure MRCC_TPM0: FIRC (96 MHz) / 6 = 16 MHz, release reset */
 
@@ -295,9 +294,10 @@ static int mcxw72_tpm_shutdown(FAR struct pwm_lowerhalf_s *dev)
 
   (void)mcxw72_tpm_stop(dev);
 
-  /* Release D13 ownership while leaving PTA19/20/21 deterministically OFF */
+  /* Release D13 ownership atomically after leaving PTA19/20/21 HIGH (OFF) */
 
   flags = up_irq_save();
+  mcxw72_tpm_d13_pins_off();
   g_tpm0_owns_d13 = false;
   up_irq_restore(flags);
 

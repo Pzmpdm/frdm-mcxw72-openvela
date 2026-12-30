@@ -97,10 +97,15 @@ def main() -> int:
         out_can_down = run("ifdown can0", 0.6)
         out_if_down = run("ifconfig", 0.6)
         out_can_inv = run("canctl set 333 75", 0.5)
+        out_can_ovf = run("canctl set 66036 75", 0.5)
         out_can_125 = run("canctl set 125 75", 0.5)
         out_can_up125 = run("ifup can0", 0.6)
         out_can_get125 = run("canctl get", 0.5)
         out_can_down125 = run("ifdown can0", 0.6)
+        out_can_250 = run("canctl set 250 75", 0.5)
+        out_can_up250 = run("ifup can0", 0.6)
+        out_can_get250 = run("canctl get", 0.5)
+        out_can_down250 = run("ifdown can0", 0.6)
         out_can_1000 = run("canctl set 1000 87", 0.5)
         out_can_up1000 = run("ifup can0", 0.6)
         out_can_get1000 = run("canctl get", 0.5)
@@ -109,6 +114,7 @@ def main() -> int:
         out_can_up2 = run("ifup can0", 0.6)
         out_if_up2 = run("ifconfig", 0.6)
         out_pwm_test = run("pwmctl test", 1.2)
+        out_pwm_race = run("pwmctl race", 1.5)
         out_pwm_ramp = run("pwmctl ramp 1000 3 60", 1.8)
         out_wdog_st = run("wdogctl status", 0.5)
         # Non-destructive WDOG0 test: 1500 ms timeout, 6 pings every 300 ms (1.8 s > timeout), then clean STOP
@@ -173,24 +179,30 @@ def main() -> int:
          bool(re.search(r"can0.*DOWN\s+mtu\s+16", out_if_down)) and
          ("ifup can0...OK" in out_can_up2) and
          bool(re.search(r"can0.*(?:UP|RUNNING)\s+mtu\s+16", out_if_up2))),
-        ("FlexCAN0 Phase 4A.1 bitrate ioctl (500->EBUSY/EINVAL->125->1000@87%->500)",
+        ("FlexCAN0 Phase 4A.1 4-rate bitrate ioctl (500->EBUSY/EINVAL/u16-ovf->125->250->1000@87%->500)",
          ("can0 bitrate=500 samplep=75" in out_can_get0) and
          ("errno=16" in out_can_busy) and
          ("errno=22" in out_can_inv) and
+         ("errno=22" in out_can_ovf) and
          ("canctl set OK: can0 bitrate=125" in out_can_125) and
          ("ifup can0...OK" in out_can_up125) and
          ("can0 bitrate=125 samplep=75" in out_can_get125) and
          ("ifdown can0...OK" in out_can_down125) and
+         ("canctl set OK: can0 bitrate=250" in out_can_250) and
+         ("ifup can0...OK" in out_can_up250) and
+         ("can0 bitrate=250 samplep=75" in out_can_get250) and
+         ("ifdown can0...OK" in out_can_down250) and
          ("canctl set OK: can0 bitrate=1000" in out_can_1000) and
          ("ifup can0...OK" in out_can_up1000) and
          ("can0 bitrate=1000 samplep=87" in out_can_get1000) and
          ("ifdown can0...OK" in out_can_down1000) and
          ("canctl set OK: can0 bitrate=500" in out_can_500)),
-        ("TPM0 Phase 4B.1 RGB PWM (/dev/pwm0 selftest + negative controls + RGB ramp)",
+        ("TPM0 Phase 4B.1 RGB PWM (/dev/pwm0 selftest + M-01 concurrency race + RGB ramp)",
          ("pwmctl test SUMMARY: failed=0" in out_pwm_test) and
          ("freq=0 rejected EINVAL" in out_pwm_test) and
          ("ch=4 rejected EINVAL" in out_pwm_test) and
          ("userleds SETALL issued (D14 ON, D13 isolated)" in out_pwm_test) and
+         bool(re.search(r"pwmctl race SUMMARY: cycles=20 d14_ops=[1-9]\d* d13_glitches=0", out_pwm_race)) and
          ("pwmctl RAMP OK freq=1000 steps=3" in out_pwm_ramp)),
         ("WDOG0 Phase 4B.2 watchdog (/dev/watchdog0 stopped at boot, keepalive + clean stop + >2x obs)",
          ("watchdog0 active=0" in out_wdog_st) and

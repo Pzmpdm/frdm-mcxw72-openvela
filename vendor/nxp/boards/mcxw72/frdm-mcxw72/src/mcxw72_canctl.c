@@ -23,6 +23,27 @@
 
 #include "mcxw72_flexcan.h"
 
+static bool parse_u16_strict(const char *s, uint16_t *out)
+{
+  char *end = NULL;
+  unsigned long val;
+
+  if (s == NULL || s[0] == '\0' || s[0] == '-' || s[0] == '+')
+    {
+      return false;
+    }
+
+  errno = 0;
+  val = strtoul(s, &end, 10);
+  if (errno != 0 || end == s || *end != '\0' || val > 0xFFFFul)
+    {
+      return false;
+    }
+
+  *out = (uint16_t)val;
+  return true;
+}
+
 static void print_usage(void)
 {
   printf("Usage:\n");
@@ -30,6 +51,7 @@ static void print_usage(void)
   printf("  canctl set <kbps> [samplep] [data_kbps] [data_samplep] [ifname]\n");
   printf("  canctl pollwait <timeout_ms> [ifname]\n");
   printf("  canctl loopback [0|1]\n");
+  printf("  canctl fdowncount\n");
 #ifdef CONFIG_MCXW72_FLEXCAN0_CANFD
   printf("  canctl fdtest <peer|loopback> [ifname]\n");
 #endif
@@ -293,33 +315,66 @@ int main(int argc, char *argv[])
           return 1;
         }
 
-      unsigned long kbps = strtoul(argv[2], NULL, 10);
-      unsigned long sp = (argc >= 4) ? strtoul(argv[3], NULL, 10) : 75ul;
-      unsigned long data_kbps = 0ul;
-      unsigned long data_sp = 0ul;
+      uint16_t kbps = 0u;
+      uint16_t sp = 75u;
+      uint16_t data_kbps = 0u;
+      uint16_t data_sp = 0u;
       const char *ifname = "can0";
       struct ifreq ifr;
       int s;
 
-      if (argc >= 5 && argv[4][0] >= '0' && argv[4][0] <= '9')
+      if (!parse_u16_strict(argv[2], &kbps))
         {
-          data_kbps = strtoul(argv[4], NULL, 10);
-          if (argc >= 6 && argv[5][0] >= '0' && argv[5][0] <= '9')
+          printf("canctl set ERROR: errno=%d (invalid bitrate '%s')\n",
+                 EINVAL, argv[2]);
+          return 1;
+        }
+
+      if (argc >= 4)
+        {
+          if (!parse_u16_strict(argv[3], &sp))
             {
-              data_sp = strtoul(argv[5], NULL, 10);
-              if (argc >= 7)
-                {
-                  ifname = argv[6];
-                }
-            }
-          else if (argc >= 6)
-            {
-              ifname = argv[5];
+              printf("canctl set ERROR: errno=%d (invalid samplep '%s')\n",
+                     EINVAL, argv[3]);
+              return 1;
             }
         }
-      else if (argc >= 5)
+
+      if (argc >= 5)
         {
-          ifname = argv[4];
+          if (parse_u16_strict(argv[4], &data_kbps))
+            {
+              if (argc >= 6)
+                {
+                  if (parse_u16_strict(argv[5], &data_sp))
+                    {
+                      if (argc >= 7)
+                        {
+                          ifname = argv[6];
+                        }
+                    }
+                  else if (argv[5][0] >= '0' && argv[5][0] <= '9')
+                    {
+                      printf("canctl set ERROR: errno=%d (invalid data_samplep '%s')\n",
+                             EINVAL, argv[5]);
+                      return 1;
+                    }
+                  else
+                    {
+                      ifname = argv[5];
+                    }
+                }
+            }
+          else if (argv[4][0] >= '0' && argv[4][0] <= '9')
+            {
+              printf("canctl set ERROR: errno=%d (invalid data_bitrate '%s')\n",
+                     EINVAL, argv[4]);
+              return 1;
+            }
+          else
+            {
+              ifname = argv[4];
+            }
         }
 
       s = open_can_socket(ifname, false, false);
@@ -330,10 +385,10 @@ int main(int argc, char *argv[])
 
       memset(&ifr, 0, sizeof(ifr));
       strlcpy(ifr.ifr_name, ifname, IFNAMSIZ);
-      ifr.ifr_ifru.ifru_can_data.arbi_bitrate = (uint16_t)kbps;
-      ifr.ifr_ifru.ifru_can_data.arbi_samplep = (uint16_t)sp;
-      ifr.ifr_ifru.ifru_can_data.data_bitrate = (uint16_t)data_kbps;
-      ifr.ifr_ifru.ifru_can_data.data_samplep = (uint16_t)data_sp;
+      ifr.ifr_ifru.ifru_can_data.arbi_bitrate = kbps;
+      ifr.ifr_ifru.ifru_can_data.arbi_samplep = sp;
+      ifr.ifr_ifru.ifru_can_data.data_bitrate = data_kbps;
+      ifr.ifr_ifru.ifru_can_data.data_samplep = data_sp;
 
       if (ioctl(s, SIOCSCANBITRATE, &ifr) < 0)
         {
@@ -342,9 +397,16 @@ int main(int argc, char *argv[])
           return 1;
         }
 
-      printf("canctl set OK: %s bitrate=%lu samplep=%lu data_bitrate=%lu data_samplep=%lu\n",
+      printf("canctl set OK: %s bitrate=%u samplep=%u data_bitrate=%u data_samplep=%u\n",
              ifname, kbps, sp, data_kbps, data_sp);
       close(s);
+      return 0;
+    }
+
+  if (strcmp(argv[1], "fdowncount") == 0)
+    {
+      printf("can0 forced_down_count=%lu\n",
+             (unsigned long)mcxw72_flexcan_get_forced_down_count(0));
       return 0;
     }
 

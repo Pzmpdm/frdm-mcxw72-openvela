@@ -208,6 +208,7 @@ struct mcxw72_can_s
   uint8_t                 frjw;
   uint8_t                 tdcoff;
 #endif
+  uint32_t                forced_down_count;
   uint8_t                 rtr_pending_mask;
   bool                    pending_valid;
   bool                    bifup;
@@ -1327,6 +1328,7 @@ static int flexcan_ifdown(struct net_driver_s *dev)
                  "(controller stuck; forcing interface DOWN)\n",
                  rb_ret);
           flexcan_finalize_down(priv);
+          priv->forced_down_count++;
           netdev_carrier_off(&priv->dev);
           dev->d_flags &= ~IFF_UP;
           return ret;
@@ -1530,6 +1532,16 @@ bool mcxw72_flexcan_get_loopback(int intf)
     }
 
   return g_flexcan0.loopback;
+}
+
+uint32_t mcxw72_flexcan_get_forced_down_count(int intf)
+{
+  if (intf != 0)
+    {
+      return 0u;
+    }
+
+  return g_flexcan0.forced_down_count;
 }
 
 int mcxw72_flexcan_initialize(int intf)

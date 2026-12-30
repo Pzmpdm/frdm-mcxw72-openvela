@@ -238,7 +238,10 @@ static void mcxw72_wdog_ensure_32k_clk(void)
 
 static uint16_t mcxw72_wdog_ms_to_ticks(uint32_t timeout_ms)
 {
-  uint64_t ticks = ((uint64_t)timeout_ms * (uint64_t)MCXW72_WDOG_CLK_HZ + 500ull) / 1000ull;
+  /* Ceiling conversion so watchdog deadlines never expire earlier than
+   * requested (Astra m-03). */
+
+  uint64_t ticks = ((uint64_t)timeout_ms * (uint64_t)MCXW72_WDOG_CLK_HZ + 999ull) / 1000ull;
 
   if (ticks < 2ull)
     {
@@ -250,6 +253,11 @@ static uint16_t mcxw72_wdog_ms_to_ticks(uint32_t timeout_ms)
     }
 
   return (uint16_t)ticks;
+}
+
+static uint32_t mcxw72_wdog_ticks_to_ms(uint16_t ticks)
+{
+  return (uint32_t)(((uint64_t)ticks * 1000ull) / MCXW72_WDOG_CLK_HZ);
 }
 
 static int mcxw72_wdog_start(FAR struct watchdog_lowerhalf_s *lower)
@@ -358,25 +366,31 @@ static int mcxw72_wdog_settimeout(FAR struct watchdog_lowerhalf_s *lower,
         }
     }
 
-  priv->timeout_ms = timeout;
   priv->toval      = toval;
+  priv->timeout_ms = mcxw72_wdog_ticks_to_ms(toval);
   return OK;
 }
 
 int mcxw72_wdog_initialize(const char *devpath)
 {
+  int ret;
+
   if (devpath == NULL)
     {
       return -EINVAL;
     }
 
   g_wdog0_dev.started    = false;
-  g_wdog0_dev.timeout_ms = MCXW72_WDOG_DEFAULT_MS;
   g_wdog0_dev.toval      = mcxw72_wdog_ms_to_ticks(MCXW72_WDOG_DEFAULT_MS);
+  g_wdog0_dev.timeout_ms = mcxw72_wdog_ticks_to_ms(g_wdog0_dev.toval);
 
-  /* Ensure WDOG0 stays stopped at registration */
+  /* Ensure WDOG0 stays stopped at registration and propagate failure (I-02) */
 
-  (void)mcxw72_wdog_stop((FAR struct watchdog_lowerhalf_s *)&g_wdog0_dev);
+  ret = mcxw72_wdog_stop((FAR struct watchdog_lowerhalf_s *)&g_wdog0_dev);
+  if (ret < 0)
+    {
+      return ret;
+    }
 
   if (watchdog_register(devpath,
                         (FAR struct watchdog_lowerhalf_s *)&g_wdog0_dev) == NULL)
