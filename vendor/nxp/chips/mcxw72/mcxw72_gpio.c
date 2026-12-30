@@ -67,9 +67,9 @@ void mcxw72_gpio_config_output(enum mcxw72_port_e port, uint32_t pin,
 
   mcxw72_enable_port_gpio_clks(port);
 
-  /* ALT0 = GPIO on MCXW727C PORT PCR (kPORT_MuxAsGpio = 0) */
+  /* ALT1 = GPIO on MCXW727C PORT PCR (MUX=0 is Analog/Disabled; MUX=1 is GPIO) */
 
-  mcxw72_port_set_pcr((uint32_t)pbase, pin, MCXW72_PORT_PCR_MUX(0u));
+  mcxw72_port_set_pcr((uint32_t)pbase, pin, MCXW72_PORT_PCR_MUX(1u));
 
   /* Set initial output state before enabling output driver */
 
@@ -91,7 +91,7 @@ void mcxw72_gpio_config_input(enum mcxw72_port_e port, uint32_t pin,
   uintptr_t pbase = mcxw72_port_base(port);
   uintptr_t gbase = mcxw72_gpio_base(port);
   uint32_t mask   = (1u << (pin & 31u));
-  uint32_t pcr    = MCXW72_PORT_PCR_MUX(0u);
+  uint32_t pcr    = MCXW72_PORT_PCR_MUX(1u);
 
   mcxw72_enable_port_gpio_clks(port);
 

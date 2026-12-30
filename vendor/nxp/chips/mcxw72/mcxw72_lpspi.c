@@ -52,12 +52,16 @@
 #define LPSPI_CFGR1_NOSTALL (1u << 3)
 
 #define LPSPI_TCR_FRAMESZ(n)  (((uint32_t)(n) - 1u) & 0xFFFu)
+#define LPSPI_TCR_RXMSK       (1u << 18)
+#define LPSPI_TCR_TXMSK       (1u << 19)
 #define LPSPI_TCR_CONT        (1u << 21)
 #define LPSPI_TCR_PCS(p)      (((uint32_t)(p) & 0x3u) << 24)
 #define LPSPI_TCR_CPHA        (1u << 30)
 #define LPSPI_TCR_CPOL        (1u << 31)
 
-#define LPSPI1_SRC_CLK_HZ   32000000u /* FRO192M / 6 */
+#define LPSPI_SR_W1C_MASK     0x3F00u
+
+#define LPSPI1_SRC_CLK_HZ   16000000u /* FIRC (96 MHz) / 6 */
 
 struct mcxw72_lpspi_s
 {
@@ -202,6 +206,11 @@ static void mcxw72_lpspi_select(struct spi_dev_s *dev, uint32_t devid,
 
   if (selected)
     {
+      /* Flush any stale RX FIFO bytes & W1C error flags before starting */
+
+      modifyreg32(priv->base + LPSPI_CR_OFF, 0u, LPSPI_CR_RRF);
+      putreg32(LPSPI_SR_W1C_MASK, priv->base + LPSPI_SR_OFF);
+
       /* Assert software CS (PTB0 low) and prepare continuous PCS0 frame */
 
       priv->io_error     = false;
@@ -211,13 +220,30 @@ static void mcxw72_lpspi_select(struct spi_dev_s *dev, uint32_t devid,
     }
   else
     {
-      /* End continuous hardware PCS0 frame */
+      /* End continuous hardware PCS0 frame per NXP LPSPI RM:
+       * wait for TX FIFO empty, write TCR with CONT=0 | TXMSK | RXMSK (so no
+       * phantom byte is shifted into RX FIFO), wait MBF=0, and flush RX/flags. */
 
       if (priv->cont_started)
         {
-          if (mcxw72_lpspi_wait_idle(priv->base) == OK)
+          uint32_t timeout = 200000u;
+          bool tx_empty = false;
+
+          while (timeout > 0u)
             {
-              putreg32(mcxw72_lpspi_tcr_base(priv), priv->base + LPSPI_TCR_OFF);
+              if ((getreg32(priv->base + LPSPI_FSR_OFF) & 0x7u) == 0u)
+                {
+                  tx_empty = true;
+                  break;
+                }
+              timeout--;
+            }
+
+          if (tx_empty)
+            {
+              putreg32(mcxw72_lpspi_tcr_base(priv) |
+                       LPSPI_TCR_TXMSK | LPSPI_TCR_RXMSK,
+                       priv->base + LPSPI_TCR_OFF);
               if (mcxw72_lpspi_wait_idle(priv->base) < 0)
                 {
                   mcxw72_lpspi_recover(priv);
@@ -228,6 +254,8 @@ static void mcxw72_lpspi_select(struct spi_dev_s *dev, uint32_t devid,
               mcxw72_lpspi_recover(priv);
             }
 
+          modifyreg32(priv->base + LPSPI_CR_OFF, 0u, LPSPI_CR_RRF);
+          putreg32(LPSPI_SR_W1C_MASK, priv->base + LPSPI_SR_OFF);
           priv->cont_started = false;
         }
 

@@ -13,6 +13,7 @@ choice
 config ARCH_CHIP_MCXW727C
 	bool "MCXW727C (Cortex-M33 @ 96MHz, 2MB Flash, 240KB STCM)"
 	select ARCH_CORTEXM33
+	select ARCH_HAVE_CUSTOM_VECTORS
 	select ARCH_HAVE_MPU
 	select ARM_HAVE_MPU_UNIFIED
 	select ARCH_HAVE_FPU

@@ -3,6 +3,7 @@
 #
 
 set(SRCS
+    mcxw72_vectors.c
     mcxw72_start.c
     mcxw72_clock.c
     mcxw72_gpio.c

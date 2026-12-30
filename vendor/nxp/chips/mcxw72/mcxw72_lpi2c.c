@@ -341,11 +341,11 @@ struct i2c_master_s *mcxw72_i2cbus_initialize(int port)
 
   mcxw72_mrcc_enable(MCXW72_MRCC_PORTB_OFF);
   uint32_t i2c_pcr = MCXW72_PORT_PCR_MUX(4u) | MCXW72_PORT_PCR_PE |
-                     MCXW72_PORT_PCR_PS;
+                     MCXW72_PORT_PCR_PS | MCXW72_PORT_PCR_ODE;
   mcxw72_port_set_pcr(MCXW72_PORTB_BASE, 4u, i2c_pcr);
   mcxw72_port_set_pcr(MCXW72_PORTB_BASE, 5u, i2c_pcr);
 
-  /* LPI2C1 clock = FRO192M / 16 = 12 MHz */
+  /* LPI2C1 clock = FIRC (96 MHz) / 16 = 6 MHz */
 
   mcxw72_mrcc_config(MCXW72_MRCC_LPI2C1_OFF, MCXW72_MRCC_SRC_FRO192M, 15u);
 

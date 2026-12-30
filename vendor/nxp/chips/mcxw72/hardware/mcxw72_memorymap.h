@@ -60,6 +60,7 @@
 #define MCXW72_SCG_CSR_SCS_MASK     (0x7u << 24)
 #define MCXW72_SCG_SCS_FIRC         3u
 #define MCXW72_SCG_FIRCCSR_EN       (1u << 0)
+#define MCXW72_SCG_FIRCCSR_PERIPH_EN (0x7u << 8) /* SCLK/FCLK/TCLK periph en */
 #define MCXW72_SCG_FIRCCSR_VLD      (1u << 24)
 #define MCXW72_SCG_FIRCCFG_96MHZ    2u
 

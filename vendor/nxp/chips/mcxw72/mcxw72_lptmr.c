@@ -39,7 +39,8 @@
 
 #define CCM32K_OSC32K_CTRL  (MCXW72_CCM32K_BASE + 0x08u)
 #define CCM32K_STATUS       (MCXW72_CCM32K_BASE + 0x0Cu)
-#define CCM32K_STAT_ACTIVE  (1u << 1)
+#define CCM32K_CGC32K       (MCXW72_CCM32K_BASE + 0x1Cu)
+#define CCM32K_STAT_ACTIVE  0x07u
 #define MRCC_LPTMR0_OFF     0x440u
 
 #define LPTMR_CLK_HZ        32768u
@@ -299,7 +300,7 @@ static int lptmr_maxtimeout(struct timer_lowerhalf_s *lower,
 int mcxw72_lptmr_initialize(const char *devpath, int timer_id)
 {
   struct mcxw72_lptmr_s *priv;
-  uint32_t timeout = 200000u;
+  uint32_t timeout = 2000000u;
   bool osc_ok = false;
   int ret;
 
@@ -308,9 +309,11 @@ int mcxw72_lptmr_initialize(const char *devpath, int timer_id)
       return -EINVAL;
     }
 
-  /* Enable 32.768 kHz oscillator (CCM32K) and LPTMR0 clock */
+  /* Enable 32.768 kHz oscillator (preserve factory XTAL load/trim bits!)
+   * and ensure 32 kHz peripheral clock gates are enabled. */
 
-  putreg32(1u, CCM32K_OSC32K_CTRL);
+  modifyreg32(CCM32K_OSC32K_CTRL, 0u, 1u);
+  modifyreg32(CCM32K_CGC32K, 0u, 0x3Fu);
   while (timeout > 0u)
     {
       if ((getreg32(CCM32K_STATUS) & CCM32K_STAT_ACTIVE) != 0u)

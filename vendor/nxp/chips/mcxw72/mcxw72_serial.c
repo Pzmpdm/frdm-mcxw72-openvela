@@ -305,9 +305,9 @@ void mcxw72_lowsetup(void)
   mcxw72_port_set_pcr(MCXW72_PORTC_BASE, 3u,
                       MCXW72_PORT_PCR_MUX(3u));
 
-  /* LPUART1 clock = FRO192M / 2 = 96 MHz */
+  /* LPUART1 clock = FIRC (96 MHz) / 1 = 96 MHz */
 
-  mcxw72_mrcc_config(MCXW72_MRCC_LPUART1_OFF, MCXW72_MRCC_SRC_FRO192M, 1u);
+  mcxw72_mrcc_config(MCXW72_MRCC_LPUART1_OFF, MCXW72_MRCC_SRC_FRO192M, 0u);
   mcxw72_lpuart_configure(MCXW72_LPUART1_BASE, CONFIG_LPUART1_BAUD);
 #endif
 }

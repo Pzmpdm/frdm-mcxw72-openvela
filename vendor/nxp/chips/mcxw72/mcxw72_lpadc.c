@@ -151,18 +151,29 @@ int mcxw72_lpadc0_init(void)
         }
     }
 
-  /* Step 2: Gain / auto-calibration (CAL_REQ) & wait for CAL_RDY */
+  /* Step 2: Gain / auto-calibration (CAL_REQ) & wait for GCC0/GCC1 RDY.
+   * On real MCXW727C silicon STAT.CAL_RDY is bit 11 (0x800), and waiting on
+   * both GCC0.RDY and GCC1.RDY guarantees both calibration words are valid. */
 
   modifyreg32(MCXW72_ADC0_BASE + ADC_CTRL_OFF, 0u, ADC_CTRL_CAL_REQ);
 
-  timeout = 200000u;
-  while ((getreg32(MCXW72_ADC0_BASE + ADC_STAT_OFF) & ADC_STAT_CAL_RDY) == 0u)
+  timeout = 500000u;
+  bool cal_ok = false;
+  while (timeout > 0u)
     {
-      if (--timeout == 0u)
+      if (((getreg32(MCXW72_ADC0_BASE + ADC_GCC0_OFF) & ADC_GCC_RDY) != 0u) &&
+          ((getreg32(MCXW72_ADC0_BASE + ADC_GCC1_OFF) & ADC_GCC_RDY) != 0u))
         {
-          nxmutex_unlock(&g_lpadc_lock);
-          return -ETIMEDOUT;
+          cal_ok = true;
+          break;
         }
+      timeout--;
+    }
+
+  if (!cal_ok)
+    {
+      nxmutex_unlock(&g_lpadc_lock);
+      return -ETIMEDOUT;
     }
 
   /* Commit gain calibration results to GCR0 / GCR1 (Side A & Side B) */

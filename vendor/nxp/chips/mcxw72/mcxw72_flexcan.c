@@ -276,13 +276,13 @@ static int flexcan_hw_init(struct mcxw72_can_s *priv)
         }
     }
 
-  /* Clear all interrupt flags and enable RX + TX MB interrupts */
+  /* Clear MB0..31 interrupt flags and enable RX + TX MB interrupts.
+   * Note: MCXW727C FlexCAN0 implements 32 MBs (IFLAG1/IMASK1 only);
+   * accessing reserved IFLAG2/IMASK2 (0x24/0x2C) causes a BusFault on silicon. */
 
   putreg32(0xFFFFFFFFu, base + FLEXCAN_IFLAG1_OFF);
-  putreg32(0xFFFFFFFFu, base + FLEXCAN_IFLAG2_OFF);
   putreg32(FLEXCAN_RX_IFLAG_MASK | FLEXCAN_TX_IFLAG_MASK,
            base + FLEXCAN_IMASK1_OFF);
-  putreg32(0u, base + FLEXCAN_IMASK2_OFF);
 
   return OK;
 }
@@ -602,9 +602,9 @@ int mcxw72_flexcan_initialize(int intf)
                       MCXW72_PORT_PCR_MUX(3u) | MCXW72_PORT_PCR_PE |
                       MCXW72_PORT_PCR_PS);
 
-  /* Clock: MRCC_CAN0 = FRO192M / 4 = 48 MHz */
+  /* Clock: MRCC_CAN0 = FIRC (96 MHz) / 2 = 48 MHz */
 
-  mcxw72_mrcc_config(MCXW72_MRCC_CAN0_OFF, MCXW72_MRCC_SRC_FRO192M, 3u);
+  mcxw72_mrcc_config(MCXW72_MRCC_CAN0_OFF, MCXW72_MRCC_SRC_FRO192M, 1u);
 
   ret = irq_attach(priv->irq, flexcan_interrupt, priv);
   if (ret < 0)

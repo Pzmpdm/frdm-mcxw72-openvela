@@ -9,6 +9,7 @@
 # Build & local environment artifacts
 /out/
 /.venv/
+/.idea/
 /build.sh
 *.bin
 *.elf

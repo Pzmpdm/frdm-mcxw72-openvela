@@ -16,13 +16,46 @@ static bool g_clock_ready = false;
 static void mcxw72_wdog_disable(uintptr_t base)
 {
   uint32_t cs;
+  uint32_t timeout;
 
-  putreg32(MCXW72_WDOG_UNLOCK_KEY, base + MCXW72_WDOG_CNT_OFFSET);
+  /* NXP WDOG32 disable sequence (matches MCXW727C SystemInit):
+   * 1. Unlock via 32-bit or 16-bit CNT sequence per CMD32EN
+   * 2. Wait for CS.ULK (bit 11) == 1
+   * 3. Write TOVAL FIRST (writing CS commits and immediately relocks WDOG32!)
+   * 4. Write CS with EN=0, UPDATE=1, CMD32EN=1
+   * 5. Wait for CS.RCS (bit 10) == 1
+   */
+
+  if ((getreg32(base + MCXW72_WDOG_CS_OFFSET) & (1u << 13)) != 0u)
+    {
+      putreg32(MCXW72_WDOG_UNLOCK_KEY, base + MCXW72_WDOG_CNT_OFFSET);
+    }
+  else
+    {
+      putreg32(0xC520u, base + MCXW72_WDOG_CNT_OFFSET);
+      putreg32(0xD928u, base + MCXW72_WDOG_CNT_OFFSET);
+    }
+
+  timeout = 500000u;
+  while (((getreg32(base + MCXW72_WDOG_CS_OFFSET) & (1u << 11)) == 0u) &&
+         timeout > 0u)
+    {
+      timeout--;
+    }
+
   putreg32(0xFFFFu, base + MCXW72_WDOG_TOVAL_OFFSET);
+
   cs  = getreg32(base + MCXW72_WDOG_CS_OFFSET);
   cs &= ~MCXW72_WDOG_CS_EN;
-  cs |= MCXW72_WDOG_CS_UPDATE;
+  cs |= MCXW72_WDOG_CS_UPDATE | (1u << 13); /* UPDATE | CMD32EN */
   putreg32(cs, base + MCXW72_WDOG_CS_OFFSET);
+
+  timeout = 500000u;
+  while (((getreg32(base + MCXW72_WDOG_CS_OFFSET) & (1u << 10)) == 0u) &&
+         timeout > 0u)
+    {
+      timeout--;
+    }
 }
 
 void mcxw72_mrcc_enable(uint32_t mrcc_offset)
@@ -66,15 +99,21 @@ int mcxw72_clock_init(void)
 
   g_clock_ready = false;
 
-  /* Disable watchdogs early */
+  /* Disable WDOG0 early (WDOG1 is clock-gated off at reset; touching it
+   * without MRCC clock causes a precise BusFault on real MCXW727C silicon). */
 
   mcxw72_wdog_disable(MCXW72_WDOG0_BASE);
-  mcxw72_wdog_disable(MCXW72_WDOG1_BASE);
 
-  /* Configure FIRC for 96 MHz core clock */
+  /* Configure FIRC for 96 MHz core clock and keep peripheral clock outputs
+   * (FIRC_SCLK/FCLK/TCLK_PERIPH_EN = bits [10:8]) enabled for MRCC0. */
 
-  putreg32(MCXW72_SCG_FIRCCFG_96MHZ, MCXW72_SCG_FIRCCFG);
-  putreg32(MCXW72_SCG_FIRCCSR_EN, MCXW72_SCG_FIRCCSR);
+  if ((getreg32(MCXW72_SCG_FIRCCFG) & 0x7u) != MCXW72_SCG_FIRCCFG_96MHZ)
+    {
+      putreg32(MCXW72_SCG_FIRCCFG_96MHZ, MCXW72_SCG_FIRCCFG);
+    }
+
+  modifyreg32(MCXW72_SCG_FIRCCSR, 0u,
+              MCXW72_SCG_FIRCCSR_EN | MCXW72_SCG_FIRCCSR_PERIPH_EN);
 
   timeout = 500000u;
   while ((getreg32(MCXW72_SCG_FIRCCSR) & MCXW72_SCG_FIRCCSR_VLD) == 0u)
