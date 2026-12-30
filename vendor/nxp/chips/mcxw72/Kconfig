@@ -79,6 +79,28 @@ config MCXW72_WDOG0
 	default n
 	select WATCHDOG
 
+config MCXW72_RTC
+	bool "RTC (32.768 kHz Real-Time Clock /dev/rtc0 with Alarm)"
+	default n
+	select RTC
+	select RTC_DRIVER
+	select RTC_ALARM
+
+config MCXW72_LPUART0
+	bool "LPUART0 (Secondary UART /dev/ttyS1 on PTA16/PTA17 ALT6)"
+	default n
+	select ARCH_HAVE_SERIAL_TERMIOS
+	select SERIAL_TERMIOS
+
+config MCXW72_LPIT0
+	bool "LPIT0 (48 MHz 32-bit Periodic Interrupt Timer /dev/timer1)"
+	default n
+	select TIMER
+
+config MCXW72_CRC0
+	bool "CRC0 (Hardware CRC-16/CRC-32 Accelerator Engine)"
+	default n
+
 endmenu
 
 endif

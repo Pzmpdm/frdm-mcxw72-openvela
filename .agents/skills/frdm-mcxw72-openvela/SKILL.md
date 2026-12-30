@@ -23,14 +23,14 @@ Out-of-tree **openvela (Apache NuttX)** port for **NXP FRDM-MCXW72** (`MCXW727CM
 
 - **Real-silicon bring-up bugs, register traps & SocketCAN/NuttX pitfalls**: read [references/silicon-errata-and-debug.md](references/silicon-errata-and-debug.md).
 - **Board pinout, memory map, clocks, IRQs & probe parameters**: read [references/hardware-map.md](references/hardware-map.md).
-- **Build, Renode 3-phase verification, real-hardware test & `frdm-mcxw72` MCP tools**: read [references/verification-and-mcp.md](references/verification-and-mcp.md).
+- **Build, Renode 6-suite verification (`82/82`), real-hardware test (`18/18`) & `frdm-mcxw72` MCP tools**: read [references/verification-and-mcp.md](references/verification-and-mcp.md).
 
 ## Standard Engineering Workflow
 
 1. **Edit out-of-tree** under `vendor/nxp/chips/mcxw72/` or `vendor/nxp/boards/mcxw72/frdm-mcxw72/`.
 2. **Offline build & simulation first** (no board required):
-   - Build (`nsh`, `sensor`, or `full`) using `./scripts/build_mcxw72.sh <cfg> build` (or MCP `build_firmware`); run `clean` before `build` whenever `defconfig` or `Kconfig` changes.
-   - Simulate deterministically in Renode (`verify_openvela_phase{1,2,3}.py` or MCP `run_renode_suite`), including negative-control checks for new assertions.
+   - Build (`nsh`, `sensor`, `full`, or `canfd`) using `./scripts/build_mcxw72.sh <cfg> build` (or MCP `build_firmware`); run `clean` before `build` whenever `defconfig` or `Kconfig` changes.
+   - Simulate deterministically in Renode (`verify_openvela_phase{1,2,3,4,4_canfd,5}.py` or MCP `run_renode_suite`), including negative-control checks for new assertions.
 3. **Physical FRDM-MCXW72 execution (explicit user intent only)**:
    - A connected board alone must **not** trigger automatic flashing, reset, FPB clearing, or VCOM commands.
    - When physical verification is requested, start the MCP server with `--enable-hardware`, pass an explicit probe `serial_no`, flash safely via `jlink_safe_flash` (verifies canonical non-symlink path + ELF-to-BIN byte equality + `<= 2 MiB` + `verifybin`), then run non-destructive `hardware_verify`.

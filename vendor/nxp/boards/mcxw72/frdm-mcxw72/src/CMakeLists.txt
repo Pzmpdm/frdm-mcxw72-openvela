@@ -53,3 +53,15 @@ if(CONFIG_FRDM_MCXW72_WDOGCTL)
     SRCS
     mcxw72_wdogctl.c)
 endif()
+
+if(CONFIG_FRDM_MCXW72_P5CTL)
+  nuttx_add_application(
+    NAME
+    p5ctl
+    STACKSIZE
+    3072
+    INCLUDE_DIRECTORIES
+    ${NUTTX_CHIP_ABS_DIR}
+    SRCS
+    mcxw72_p5ctl.c)
+endif()

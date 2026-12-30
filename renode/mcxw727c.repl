@@ -205,14 +205,20 @@ elif request.IsRead:
 wuu0: Memory.ArrayMemory @ { sysbus 0x40019000; sysbus 0x50019000 }
     size: 0x1000
 
-crc0: Memory.ArrayMemory @ { sysbus 0x40023000; sysbus 0x50023000 }
-    size: 0x1000
+crc0: Miscellaneous.NXP_CRC @ {
+        sysbus 0x40023000;
+        sysbus 0x50023000
+    }
 
 vbat0: Memory.ArrayMemory @ { sysbus 0x4002B000; sysbus 0x5002B000 }
     size: 0x1000
 
-rtc0: Memory.ArrayMemory @ { sysbus 0x4002C000; sysbus 0x5002C000 }
-    size: 0x1000
+rtc0: Timers.NXP_RTC @ {
+        sysbus 0x4002C000;
+        sysbus 0x5002C000
+    }
+    AlarmIRQ -> nvic@32
+    SecondsIRQ -> nvic@33
 
 tpm0: Timers.NXP_TPM @ {
         sysbus 0x40031000;

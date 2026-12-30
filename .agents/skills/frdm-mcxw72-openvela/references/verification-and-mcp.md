@@ -7,13 +7,14 @@
 ./scripts/build_mcxw72.sh nsh build
 ./scripts/build_mcxw72.sh sensor build
 ./scripts/build_mcxw72.sh full build
+./scripts/build_mcxw72.sh canfd build
 
-# Run deterministic Renode suites (no hardware required; 45/45 checks total)
-HOME=/tmp/renode_home CFFIXED_USER_HOME=/tmp/renode_home python3 renode/verify_openvela_phase1.py
-HOME=/tmp/renode_home CFFIXED_USER_HOME=/tmp/renode_home python3 renode/verify_openvela_phase2.py
-HOME=/tmp/renode_home CFFIXED_USER_HOME=/tmp/renode_home python3 renode/verify_openvela_phase3.py
+# Run all 6 deterministic Renode suites (no hardware required; 82/82 checks total)
+for ph in 1 2 3 4 4_canfd 5; do
+  HOME=/tmp/renode_home CFFIXED_USER_HOME=/tmp/renode_home python3 "renode/verify_openvela_phase${ph}.py"
+done
 
-# Non-destructive real-hardware verification (11/11 checks)
+# Non-destructive real-hardware verification (18/18 checks)
 .venv/bin/python scripts/verify_hardware_mcxw72.py --port /dev/cu.usbmodem0010635315181
 ```
 
@@ -26,8 +27,8 @@ Example local registration paths (adjust for your workstation): `~/.local/share/
 | MCP Tool | Mode | Purpose | Safety Guardrails |
 |---|---|---|---|
 | `repo_status` | Offline | Git HEAD, standalone `nuttx/` & `apps/` cleanliness, artifact SHA-256 | Checks all git return codes |
-| `build_firmware` | Offline | Run `./scripts/build_mcxw72.sh <nsh\|sensor\|full> <build\|clean>` | Strict schema & enum validation |
-| `run_renode_suite` | Offline | Run Phase 1 / 2 / 3 / `all` Renode verification scripts | Private per-run temp `HOME` + serialized lock |
+| `build_firmware` | Offline | Run `./scripts/build_mcxw72.sh <nsh\|sensor\|full\|canfd> <build\|clean>` | Strict schema & enum validation |
+| `run_renode_suite` | Offline | Run Phase `1`/`2`/`3`/`4`/`4_canfd`/`5`/`all` Renode verification scripts | Private per-run temp `HOME` + serialized lock |
 | `inspect_elf` | Offline | `size`, `addr2line`, `strings` search on `.bin`, ELF-to-BIN byte equality | Canonical non-symlink check |
 | `jlink_probe_status` | Hardware | Intrusive SWD halt+inspect (`DHCSR`, `VTref`, core/fault regs, FPB `COMP0..7`) | Requires `--enable-hardware` + explicit `serial_no`; verifies complete output |
 | `jlink_clear_fpb` | Hardware | Clear Cortex-M33 FPB `COMP0..7` + readback verification | Verifies `FP_CTRL.ENABLE == 0` and all 8 `COMP == 0` |
@@ -43,7 +44,7 @@ Example local registration paths (adjust for your workstation): `~/.local/share/
 echo '{}' | ~/.local/bin/agent-tools call frdm-mcxw72 repo_status
 echo '{"phase":"all"}' | ~/.local/bin/agent-tools call frdm-mcxw72 run_renode_suite
 
-# Host-only MCP security/regression unit tests (no board required)
+# Host-only MCP security/regression unit tests (11 tests, no board required)
 python3 -m unittest discover -s tools/frdm_mcxw72_mcp/tests -v
 
 # Hardware tools (only when server started with --enable-hardware; use your probe serial)

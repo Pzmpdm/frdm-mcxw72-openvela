@@ -55,4 +55,9 @@ config FRDM_MCXW72_WDOGCTL
 	default n
 	depends on MCXW72_WDOG0
 
+config FRDM_MCXW72_P5CTL
+	bool "Install out-of-tree NSH utility 'p5ctl' (RTC / CRC0 / LPUART0 test)"
+	default n
+	depends on MCXW72_RTC || MCXW72_CRC0 || MCXW72_LPUART0
+
 endif

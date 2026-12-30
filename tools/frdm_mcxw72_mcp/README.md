@@ -14,8 +14,8 @@ Zero-dependency Python 3 stdio JSON-RPC 2.0 MCP server packaging build, determin
 | Tool | Mode | Description |
 |---|---|---|
 | `repo_status` | Offline | Verify root & standalone `nuttx/`/`apps/` cleanliness + artifact sizes & SHA-256 |
-| `build_firmware` | Offline | Build or clean `nsh`, `sensor`, or `full` via `./scripts/build_mcxw72.sh` |
-| `run_renode_suite` | Offline | Run Phase 1/2/3/`all` Renode verification with per-run private temp `HOME` |
+| `build_firmware` | Offline | Build or clean `nsh`, `sensor`, `full`, or `canfd` via `./scripts/build_mcxw72.sh` |
+| `run_renode_suite` | Offline | Run Phase `1`/`2`/`3`/`4`/`4_canfd`/`5`/`all` Renode verification with per-run private temp `HOME` |
 | `inspect_elf` | Offline | `arm-none-eabi-size`, `addr2line`, binary string check, ELF-to-BIN byte equality |
 | `jlink_probe_status` | Hardware (`--enable-hardware`) | Intrusive halt+inspect of pre-halt `DHCSR`, `VTref`, core/fault regs, and FPB `COMP0..7` |
 | `jlink_clear_fpb` | Hardware (`--enable-hardware`) | Clear Cortex-M33 FPB `COMP0..7` with readback verification + optional reset |

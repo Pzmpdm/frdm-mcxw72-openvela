@@ -121,6 +121,12 @@ def main() -> int:
         out_wdog_test = run("wdogctl test 1500 6 300", 2.8)
         # Observe > 2x timeout (3.2 s) after STOP to prove zero unintended reset
         time.sleep(3.2)
+        out_p5_crc = run("p5ctl crc test", 0.8)
+        out_p5_uart1 = run("p5ctl uart1 loopback", 1.0)
+        out_p5_lpit = run("timer -d /dev/timer1", 1.5)
+        out_p5_rtc_set = run("p5ctl rtc set 1767225600", 0.5)
+        out_p5_rtc_alarm = run("p5ctl rtc alarm 2", 3.5)
+        out_p5_rtc_get = run("p5ctl rtc get", 0.5)
         out_free = run("free", 0.6)
 
         # Wait so total elapsed between /proc/uptime samples is >= 5s (verifies WDOG0 disabled)
@@ -163,8 +169,8 @@ def main() -> int:
     checks = [
         ("NSH prompt (openvela>)", "openvela>" in out_prompt or "openvela>" in out_uname),
         ("uname reports NuttX on frdm-mcxw72", ("NuttX" in out_uname) and ("frdm-mcxw72" in out_uname)),
-        ("/dev nodes registered (mtd0, timer0, pwm0, watchdog0, userleds, buttons, i2c1, uorb)",
-         all(k in out_dev for k in ("mtd0", "timer0", "pwm0", "watchdog0", "userleds", "buttons", "i2c1", "uorb"))),
+        ("/dev nodes registered (mtd0, timer0, timer1, pwm0, watchdog0, rtc0, ttyS1, userleds, buttons, i2c1, uorb)",
+         all(k in out_dev for k in ("mtd0", "timer0", "timer1", "pwm0", "watchdog0", "rtc0", "ttyS1", "userleds", "buttons", "i2c1", "uorb"))),
         ("/dev/uorb sensors registered (sensor_accel0, sensor_light0)",
          ("sensor_accel0" in out_uorb) and ("sensor_light0" in out_uorb)),
         ("LPI2C1 100 kHz scan detects real FXLS8964AF @ 0x19",
@@ -211,6 +217,23 @@ def main() -> int:
          ("sustained 6 keepalives" in out_wdog_test) and
          ("stopped cleanly" in out_wdog_test) and
          ("wdogctl test SUMMARY: failed=0" in out_wdog_test)),
+        ("CRC0 Phase 5 hardware CRC engine (IEEE 0xCBF43926, CCITT 0x29B1, MODBUS 0x4B37, 256B, EINVAL)",
+         ("CRC32-IEEE KAT=0xcbf43926" in out_p5_crc) and
+         ("CRC16-CCITT KAT=0x29b1" in out_p5_crc) and
+         ("CRC16-MODBUS KAT=0x4b37" in out_p5_crc) and
+         ("p5ctl crc SUMMARY: failed=0" in out_p5_crc)),
+        ("LPUART0 Phase 5 /dev/ttyS1 (termios 115200 + 47B hardware loopback exact echo)",
+         ("termios 115200 raw configured" in out_p5_uart1) and
+         ("mode=loopback echoed 47/47 bytes exact" in out_p5_uart1) and
+         ("p5ctl uart1 SUMMARY: mode=loopback failed=0" in out_p5_uart1)),
+        ("LPIT0 Phase 5 /dev/timer1 (48 MHz IRQ 36 periodic interrupts >= 3 & Finished)",
+         ("Finished" in out_p5_lpit) and
+         (max((int(ns) for _, ns in re.findall(r"timeleft:\s*(\d+)\s+nsignals:\s*(\d+)", out_p5_lpit)), default=0) >= 3)),
+        ("RTC Phase 5 /dev/rtc0 (32.768 kHz set/tick + reltime=0 EINVAL + cancel + IRQ 32 alarm fired=1)",
+         ("p5ctl rtc set OK epoch=1767225600" in out_p5_rtc_set) and
+         ("fired=1" in out_p5_rtc_alarm) and
+         ("p5ctl rtc alarm SUMMARY: failed=0" in out_p5_rtc_alarm) and
+         bool(re.search(r"rtc0 epoch=176722560[2-9]", out_p5_rtc_get))),
         (f"Heap healthy (free={free_bytes} B > 180000 B)", free_bytes > 180000),
         (f"No WDOG0 reset (monotonic /proc/uptime {t1:.2f}s -> {t2:.2f}s, delta={uptime_delta:.2f}s >= 5.0s)",
          (uptime_delta >= 5.0) and (t2 > t1) and no_boot_banner),

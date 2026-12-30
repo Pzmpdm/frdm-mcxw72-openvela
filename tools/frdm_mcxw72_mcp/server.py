@@ -3,8 +3,8 @@
 
 Offline tools (enabled by default):
   - repo_status        : verified git HEAD/upstream cleanliness, built artifact SHA-256
-  - build_firmware     : build/clean nsh, sensor, or full configs via build_mcxw72.sh
-  - run_renode_suite   : run Phase 1/2/3/all Renode suites with private temp HOME
+  - build_firmware     : build/clean nsh, sensor, full, or canfd configs via build_mcxw72.sh
+  - run_renode_suite   : run Phase 1/2/3/4/4_canfd/5/all Renode suites with private temp HOME
   - inspect_elf        : size, addr2line, binary string lookup, ELF-to-BIN byte equality
 
 Hardware tools (opt-in via --enable-hardware or MCXW72_ENABLE_HARDWARE=1):
@@ -42,7 +42,7 @@ MAX_MCP_MESSAGE_BYTES = 1 * 1024 * 1024
 MAX_CM33_FLASH_BYTES = 2 * 1024 * 1024  # 2 MiB @ 0x00000000..0x001FFFFF
 ALLOWED_CONFIGS = ("nsh", "sensor", "full", "canfd")
 ALLOWED_BUILD_ACTIONS = ("build", "clean")
-ALLOWED_PHASES = ("1", "2", "3", "4", "4_canfd", "all")
+ALLOWED_PHASES = ("1", "2", "3", "4", "4_canfd", "5", "all")
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_JLINK_DEVICE = "MCXW727C_M33_0"
 DEFAULT_JLINK_SPEED = "4000"
@@ -324,7 +324,7 @@ def tool_build_firmware(args: Dict[str, Any]) -> Dict[str, Any]:
 
 def tool_run_renode_suite(args: Dict[str, Any]) -> Dict[str, Any]:
     phase = args.get("phase", "all")
-    phases = ["1", "2", "3", "4", "4_canfd"] if phase == "all" else [phase]
+    phases = ["1", "2", "3", "4", "4_canfd", "5"] if phase == "all" else [phase]
 
     results: Dict[str, Any] = {}
     all_ok = True
@@ -688,7 +688,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "run_renode_suite",
-        "description": "Run deterministic Renode verification scripts (phase 1, 2, 3, or all) using isolated per-run temp HOME directories.",
+        "description": "Run deterministic Renode verification scripts (phase 1, 2, 3, 4, 4_canfd, 5, or all) using isolated per-run temp HOME directories.",
         "inputSchema": {
             "type": "object",
             "properties": {

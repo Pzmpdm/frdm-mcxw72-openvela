@@ -44,6 +44,14 @@
 #  include "mcxw72_wdog.h"
 #endif
 
+#ifdef CONFIG_MCXW72_RTC
+#  include "mcxw72_rtc.h"
+#endif
+
+#ifdef CONFIG_MCXW72_LPIT0
+#  include "mcxw72_lpit.h"
+#endif
+
 #include "frdm_mcxw72.h"
 
 int frdm_mcxw72_bringup(void)
@@ -198,6 +206,24 @@ int frdm_mcxw72_bringup(void)
   if (ret < 0)
     {
       serr("ERROR: mcxw72_wdog_initialize(/dev/watchdog0) failed: %d\n", ret);
+      status = ret;
+    }
+#endif
+
+#ifdef CONFIG_MCXW72_RTC
+  ret = mcxw72_rtc_register(0);
+  if (ret < 0)
+    {
+      serr("ERROR: mcxw72_rtc_register(0) failed: %d\n", ret);
+      status = ret;
+    }
+#endif
+
+#ifdef CONFIG_MCXW72_LPIT0
+  ret = mcxw72_lpit_initialize("/dev/timer1", 0);
+  if (ret < 0)
+    {
+      serr("ERROR: mcxw72_lpit_initialize(/dev/timer1) failed: %d\n", ret);
       status = ret;
     }
 #endif

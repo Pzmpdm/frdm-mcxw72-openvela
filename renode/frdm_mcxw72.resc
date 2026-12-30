@@ -11,6 +11,8 @@ include $ORIGIN/peripherals/NXP_RGPIO.cs
 include $ORIGIN/peripherals/NXP_LPTMR.cs
 include $ORIGIN/peripherals/NXP_TPM.cs
 include $ORIGIN/peripherals/NXP_WDOG32.cs
+include $ORIGIN/peripherals/NXP_RTC.cs
+include $ORIGIN/peripherals/NXP_CRC.cs
 include $ORIGIN/peripherals/NXP_LPSPI.cs
 include $ORIGIN/peripherals/MCXW72_FlexCAN.cs
 include $ORIGIN/peripherals/FXLS8964AF.cs

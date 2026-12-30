@@ -36,6 +36,18 @@ if(CONFIG_MCXW72_TPM0_PWM)
   list(APPEND SRCS mcxw72_tpm.c)
 endif()
 
+if(CONFIG_MCXW72_RTC)
+  list(APPEND SRCS mcxw72_rtc.c)
+endif()
+
+if(CONFIG_MCXW72_LPIT0)
+  list(APPEND SRCS mcxw72_lpit.c)
+endif()
+
+if(CONFIG_MCXW72_CRC0)
+  list(APPEND SRCS mcxw72_crc.c)
+endif()
+
 target_sources(arch PRIVATE ${SRCS})
 target_include_directories(arch PRIVATE ${NUTTX_CHIP_ABS_DIR}/include
                                         ${NUTTX_CHIP_ABS_DIR})
