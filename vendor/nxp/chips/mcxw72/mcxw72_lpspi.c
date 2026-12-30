@@ -157,6 +157,8 @@ static int mcxw72_lpspi_wait_idle(uintptr_t base)
 
 static void mcxw72_lpspi_recover(struct mcxw72_lpspi_s *priv)
 {
+  uint32_t prev_freq = priv->frequency;
+
   spierr("ERROR: LPSPI1 timeout/bus fault; resetting controller\n");
   putreg32(LPSPI_CR_RST | LPSPI_CR_RTF | LPSPI_CR_RRF,
            priv->base + LPSPI_CR_OFF);
@@ -165,8 +167,18 @@ static void mcxw72_lpspi_recover(struct mcxw72_lpspi_s *priv)
            priv->base + LPSPI_CFGR1_OFF);
   putreg32(0u, priv->base + LPSPI_FCR_OFF);
   putreg32(LPSPI_CR_MEN, priv->base + LPSPI_CR_OFF);
+
+  /* Invalidate cached frequency and restore CCR clock divider */
+
+  priv->frequency    = 0u;
+  priv->actual       = 0u;
   priv->cont_started = false;
   priv->io_error     = true;
+
+  if (prev_freq != 0u)
+    {
+      (void)mcxw72_lpspi_setfrequency(&priv->spidev, prev_freq);
+    }
 }
 
 static int mcxw72_lpspi_lock(struct spi_dev_s *dev, bool lock)

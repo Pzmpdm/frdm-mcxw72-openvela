@@ -267,12 +267,14 @@ static int mcxw72_lpi2c_transfer(struct i2c_master_s *dev,
         }
     }
 
-  /* Wait for TX FIFO drain and STOP completion (SDF), reporting timeout as error */
+  /* Wait for TX FIFO drain and STOP completion (SDF), using explicit done flag */
 
   if (ret == OK)
     {
       uint32_t timeout = 100000u;
-      while (timeout--)
+      bool completed = false;
+
+      while (timeout > 0u)
         {
           uint32_t msr = getreg32(base + LPI2C_MSR_OFF);
           if ((msr & LPI2C_MSR_ERR_MASK) != 0u)
@@ -285,11 +287,14 @@ static int mcxw72_lpi2c_transfer(struct i2c_master_s *dev,
           bool stop_ok  = (!issued_stop || ((msr & LPI2C_MSR_SDF) != 0u));
           if (tx_empty && stop_ok)
             {
+              completed = true;
               break;
             }
+
+          timeout--;
         }
 
-      if (ret == OK && timeout == 0u)
+      if (ret == OK && !completed)
         {
           ret = -ETIMEDOUT;
         }

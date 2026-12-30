@@ -43,6 +43,7 @@ struct fxls8964af_dev_s
   struct i2c_master_s      *i2c;
   struct work_s             work;
   uint32_t                  interval_us;
+  uint32_t                  gen;
   uint8_t                   addr;
   volatile bool             enabled;
 };
@@ -96,10 +97,12 @@ static void fxls_worker(void *arg)
 {
   struct fxls8964af_dev_s *priv = (struct fxls8964af_dev_s *)arg;
   irqstate_t flags;
+  uint32_t my_gen;
   bool active;
 
   flags  = up_irq_save();
   active = priv->enabled;
+  my_gen = priv->gen;
   up_irq_restore(flags);
 
   if (!active)
@@ -113,7 +116,7 @@ static void fxls_worker(void *arg)
     }
 
   flags = up_irq_save();
-  if (priv->enabled)
+  if (priv->enabled && priv->gen == my_gen)
     {
       clock_t delay = USEC2TICK(priv->interval_us);
       if (delay < 1)
@@ -153,16 +156,20 @@ static int fxls_activate(struct sensor_lowerhalf_s *lower,
 
       flags = up_irq_save();
       priv->enabled = true;
+      priv->gen++;
       work_queue(LPWORK, &priv->work, fxls_worker, priv, 1);
       up_irq_restore(flags);
     }
   else
     {
+      /* Use non-blocking work_cancel + generation counter to avoid AB-BA
+       * deadlock with sensor upper-half lock held during sensor_close(). */
+
       flags = up_irq_save();
       priv->enabled = false;
+      priv->gen++;
+      work_cancel(LPWORK, &priv->work);
       up_irq_restore(flags);
-
-      work_cancel_sync(LPWORK, &priv->work);
 
       ret = fxls_write_reg(priv, FXLS_REG_SENS_CONFIG1, 0x00u);
       if (ret < 0)

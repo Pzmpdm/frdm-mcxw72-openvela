@@ -85,12 +85,19 @@ def main() -> int:
     for line in vcom:
         print(" ", line)
 
+    if not vcom:
+        print("ERROR: No VCOM serial output captured from Renode!")
+        return 1
+
     led_m = re.search(r"=== CHECK GREEN LED ===\s*\n.*?\b(True|False)\b", out, re.S)
     green_on = bool(led_m and led_m.group(1) == "True")
 
     # Verify blank flash was not auto-formatted before explicit mount
     before_fmt = text.split("mount -t littlefs -o forceformat")[0]
-    safe_no_autoformat = "/data type littlefs" not in before_fmt
+    safe_no_autoformat = ("openvela>" in before_fmt) and ("/data type littlefs" not in before_fmt)
+
+    # Verify no mount/umount failure occurred during explicit format & remount
+    no_mount_err = ("mount failed" not in text) and ("umount failed" not in text)
 
     # Verify exact standalone line output (not matching the echo command line)
     cat_readback_ok = any(line.strip() == "openvela_phase2_ok" for line in vcom)
@@ -106,7 +113,7 @@ def main() -> int:
         ("/dev/uorb/sensor_accel0 registered", "sensor_accel0" in text),
         ("/dev/uorb/sensor_light0 registered", "sensor_light0" in text),
         ("Safe default: blank flash NOT auto-formatted on boot", safe_no_autoformat),
-        ("LittleFS mounted at /data after explicit format + remount", "/data type littlefs" in text),
+        ("LittleFS mount/umount/remount error-free", no_mount_err and ("/data type littlefs" in text)),
         ("LittleFS persistence verified (standalone readback line)", cat_readback_ok),
         ("I2C scan detects FXLS8964AF @ 0x19 (strict row match)", i2c_found_0x19),
         ("uORB sensor_accel0 reads injected accel (~2.39,-1.20,9.39 m/s^2)",
