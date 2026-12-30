@@ -42,6 +42,21 @@ config MCXW72_LPADC0
 	bool "LPADC0 (ALS-PT19 Ambient Light Sensor)"
 	default n
 
+config MCXW72_FLEXCAN0
+	bool "FlexCAN0 (SocketCAN can0 via TJA1462AT on PTC4/PTC5)"
+	default n
+	select NET_CAN
+
+config MCXW72_FLEXCAN0_LOOPBACK
+	bool "Enable FlexCAN0 internal hardware loopback mode"
+	default n
+	depends on MCXW72_FLEXCAN0
+
+config MCXW72_LPTMR0
+	bool "LPTMR0 (32.768 kHz Low-Power Timer /dev/timer0)"
+	default n
+	select TIMER
+
 endmenu
 
 endif

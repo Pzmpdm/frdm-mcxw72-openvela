@@ -6,10 +6,10 @@ CONFIG="${1:-nsh}"
 ACTION="${2:-build}"
 
 case "$CONFIG" in
-  nsh|sensor)
+  nsh|sensor|full)
     ;;
   *)
-    echo "Error: Invalid config '$CONFIG'. Allowed configs: nsh, sensor" >&2
+    echo "Error: Invalid config '$CONFIG'. Allowed configs: nsh, sensor, full" >&2
     exit 1
     ;;
 esac
@@ -50,7 +50,7 @@ case "$ACTION" in
     echo "  BIN: $BUILD_DIR/nuttx.bin"
     ;;
   *)
-    echo "Usage: $0 [nsh|sensor] [build|menuconfig|clean]" >&2
+    echo "Usage: $0 [nsh|sensor|full] [build|menuconfig|clean]" >&2
     exit 1
     ;;
 esac

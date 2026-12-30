@@ -6,10 +6,11 @@ $elf?=$ORIGIN/../firmware/build/frdm_mcxw72_selftest.elf
 
 mach create $name
 
-# Load custom C# peripherals (RGPIO, 32-bit LPTMR, LPSPI with CONT CS, FXLS8964AF accelerometer, MCU-Link VCOM peer)
+# Load custom C# peripherals (RGPIO, 32-bit LPTMR, LPSPI with CONT CS, FlexCAN0, FXLS8964AF accelerometer, MCU-Link VCOM peer)
 include $ORIGIN/peripherals/NXP_RGPIO.cs
 include $ORIGIN/peripherals/NXP_LPTMR.cs
 include $ORIGIN/peripherals/NXP_LPSPI.cs
+include $ORIGIN/peripherals/MCXW72_FlexCAN.cs
 include $ORIGIN/peripherals/FXLS8964AF.cs
 include $ORIGIN/peripherals/HostPeer.cs
 

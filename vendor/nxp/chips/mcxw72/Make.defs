@@ -18,3 +18,11 @@ endif
 ifeq ($(CONFIG_MCXW72_LPADC0),y)
   CHIP_CSRCS += mcxw72_lpadc.c
 endif
+
+ifeq ($(CONFIG_MCXW72_FLEXCAN0),y)
+  CHIP_CSRCS += mcxw72_flexcan.c
+endif
+
+ifeq ($(CONFIG_MCXW72_LPTMR0),y)
+  CHIP_CSRCS += mcxw72_lptmr.c
+endif

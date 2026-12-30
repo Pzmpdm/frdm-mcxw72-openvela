@@ -22,6 +22,14 @@ if(CONFIG_MCXW72_LPADC0)
   list(APPEND SRCS mcxw72_lpadc.c)
 endif()
 
+if(CONFIG_MCXW72_FLEXCAN0)
+  list(APPEND SRCS mcxw72_flexcan.c)
+endif()
+
+if(CONFIG_MCXW72_LPTMR0)
+  list(APPEND SRCS mcxw72_lptmr.c)
+endif()
+
 target_sources(arch PRIVATE ${SRCS})
 target_include_directories(arch PRIVATE ${NUTTX_CHIP_ABS_DIR}/include
                                         ${NUTTX_CHIP_ABS_DIR})

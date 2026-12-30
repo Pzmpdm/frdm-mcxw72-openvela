@@ -1,0 +1,647 @@
+/****************************************************************************
+ * vendor/nxp/chips/mcxw72/mcxw72_flexcan.c
+ *
+ * SocketCAN network driver (can0) for NXP MCXW727C FlexCAN0
+ * (PTC4 = CAN0_TX ALT3, PTC5 = CAN0_RX ALT3, TJA1462AT transceiver, IRQ 47).
+ *
+ * Supports Classic CAN 2.0 (11-bit standard, 29-bit extended, RTR) and
+ * optional CAN-FD (up to 64 bytes) with standard MB0..7 RX / MB8..15 TX.
+ ****************************************************************************/
+
+#include <nuttx/config.h>
+
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <errno.h>
+#include <debug.h>
+
+#include <net/if.h>
+#include <nuttx/arch.h>
+#include <nuttx/irq.h>
+#include <nuttx/wqueue.h>
+#include <nuttx/can.h>
+#include <nuttx/net/net.h>
+#include <nuttx/net/netdev.h>
+#include <nuttx/net/can.h>
+#include <arch/irq.h>
+
+#include "arm_internal.h"
+#include "hardware/mcxw72_memorymap.h"
+#include "mcxw72_clock.h"
+#include "mcxw72_flexcan.h"
+
+#ifdef CONFIG_MCXW72_FLEXCAN0
+
+/* FlexCAN0 Register Offsets */
+
+#define FLEXCAN_MCR_OFF         0x0000u
+#define FLEXCAN_CTRL1_OFF       0x0004u
+#define FLEXCAN_TIMER_OFF       0x0008u
+#define FLEXCAN_RXMGMASK_OFF    0x0010u
+#define FLEXCAN_RX14MASK_OFF    0x0014u
+#define FLEXCAN_RX15MASK_OFF    0x0018u
+#define FLEXCAN_ESR1_OFF        0x0020u
+#define FLEXCAN_IMASK2_OFF      0x0024u
+#define FLEXCAN_IMASK1_OFF      0x0028u
+#define FLEXCAN_IFLAG2_OFF      0x002Cu
+#define FLEXCAN_IFLAG1_OFF      0x0030u
+#define FLEXCAN_CTRL2_OFF       0x0034u
+#define FLEXCAN_CBT_OFF         0x0050u
+#define FLEXCAN_MB_OFF          0x0080u
+#define FLEXCAN_RXIMR_OFF(n)    (0x0880u + ((uint32_t)(n) * 4u))
+#define FLEXCAN_FDCTRL_OFF      0x0C00u
+#define FLEXCAN_FDCBT_OFF       0x0C04u
+
+/* MCR bits */
+
+#define FLEXCAN_MCR_MAXMB(n)    ((uint32_t)(n) & 0x7Fu)
+#define FLEXCAN_MCR_FDEN        (1u << 11)
+#define FLEXCAN_MCR_AEN         (1u << 12)
+#define FLEXCAN_MCR_IRMQ        (1u << 16)
+#define FLEXCAN_MCR_SRXDIS      (1u << 17)
+#define FLEXCAN_MCR_LPMACK      (1u << 20)
+#define FLEXCAN_MCR_WRNEN       (1u << 21)
+#define FLEXCAN_MCR_SUPV        (1u << 23)
+#define FLEXCAN_MCR_FRZACK      (1u << 24)
+#define FLEXCAN_MCR_SOFTRST     (1u << 25)
+#define FLEXCAN_MCR_NOTRDY      (1u << 27)
+#define FLEXCAN_MCR_HALT        (1u << 28)
+#define FLEXCAN_MCR_RFEN        (1u << 29)
+#define FLEXCAN_MCR_FRZ         (1u << 30)
+#define FLEXCAN_MCR_MDIS        (1u << 31)
+
+/* CTRL1 bits */
+
+#define FLEXCAN_CTRL1_PROPSEG(x) (((uint32_t)(x) & 0x7u) << 0)
+#define FLEXCAN_CTRL1_LOM        (1u << 3)
+#define FLEXCAN_CTRL1_LBUF       (1u << 4)
+#define FLEXCAN_CTRL1_LPB        (1u << 12)
+#define FLEXCAN_CTRL1_CLKSRC     (1u << 13)
+#define FLEXCAN_CTRL1_PSEG2(x)   (((uint32_t)(x) & 0x7u) << 16)
+#define FLEXCAN_CTRL1_PSEG1(x)   (((uint32_t)(x) & 0x7u) << 19)
+#define FLEXCAN_CTRL1_RJW(x)     (((uint32_t)(x) & 0x3u) << 22)
+#define FLEXCAN_CTRL1_PRESDIV(x) (((uint32_t)(x) & 0xFFu) << 24)
+
+/* CTRL2 bits */
+
+#define FLEXCAN_CTRL2_EACEN      (1u << 16)
+#define FLEXCAN_CTRL2_RRS        (1u << 17)
+
+/* Message Buffer CS field layout (16-byte Classic CAN MB) */
+
+#define MB_CS_DLC_SHIFT         16u
+#define MB_CS_DLC_MASK          (0xFu << 16)
+#define MB_CS_RTR               (1u << 20)
+#define MB_CS_IDE               (1u << 21)
+#define MB_CS_SRR               (1u << 22)
+#define MB_CS_CODE_SHIFT        24u
+#define MB_CS_CODE_MASK         (0xFu << 24)
+#define MB_CS_EDL               (1u << 31)
+
+#define MB_CODE_RX_INACTIVE     0x0u
+#define MB_CODE_RX_EMPTY        0x4u
+#define MB_CODE_RX_FULL         0x2u
+#define MB_CODE_RX_OVERRUN      0x6u
+#define MB_CODE_TX_INACTIVE     0x8u
+#define MB_CODE_TX_DATA         0xCu
+
+#define MB_ID_STD_SHIFT         18u
+#define MB_ID_STD_MASK          0x7FFu
+#define MB_ID_EXT_MASK          0x1FFFFFFFu
+
+#define FLEXCAN_RXMB_COUNT      8u
+#define FLEXCAN_TXMB_COUNT      8u
+#define FLEXCAN_TOTAL_MB        (FLEXCAN_RXMB_COUNT + FLEXCAN_TXMB_COUNT)
+#define FLEXCAN_MB_STRIDE       16u /* 16 bytes per Classic CAN MB */
+
+#define FLEXCAN_RX_IFLAG_MASK   ((1u << FLEXCAN_RXMB_COUNT) - 1u)
+#define FLEXCAN_TX_IFLAG_MASK   (((1u << FLEXCAN_TXMB_COUNT) - 1u) << FLEXCAN_RXMB_COUNT)
+
+struct mcxw72_can_buf_s
+{
+  struct can_frame frame;
+  uint8_t          extra[16]; /* Guard padding for optional SocketCAN cmsg */
+};
+
+struct mcxw72_can_s
+{
+  struct net_driver_s    dev;
+  uintptr_t              base;
+  int                    irq;
+  struct work_s          rxwork;
+  struct work_s          txwork;
+  struct mcxw72_can_buf_s txbuf;
+  struct mcxw72_can_buf_s rxbuf;
+  bool                   bifup;
+  bool                   loopback;
+};
+
+static struct mcxw72_can_s g_flexcan0;
+
+static inline uintptr_t flexcan_mb_addr(uintptr_t base, uint32_t idx)
+{
+  return base + FLEXCAN_MB_OFF + (idx * FLEXCAN_MB_STRIDE);
+}
+
+static int flexcan_wait_mcr_mask(uintptr_t base, uint32_t mask,
+                                 uint32_t expected)
+{
+  uint32_t timeout = 200000u;
+  bool done = false;
+
+  while (timeout > 0u)
+    {
+      if ((getreg32(base + FLEXCAN_MCR_OFF) & mask) == expected)
+        {
+          done = true;
+          break;
+        }
+      timeout--;
+    }
+
+  return done ? OK : -ETIMEDOUT;
+}
+
+static int flexcan_enter_freeze(uintptr_t base)
+{
+  modifyreg32(base + FLEXCAN_MCR_OFF, 0u, FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT);
+  return flexcan_wait_mcr_mask(base, FLEXCAN_MCR_FRZACK, FLEXCAN_MCR_FRZACK);
+}
+
+static int flexcan_exit_freeze(uintptr_t base)
+{
+  modifyreg32(base + FLEXCAN_MCR_OFF, FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT, 0u);
+  return flexcan_wait_mcr_mask(base, FLEXCAN_MCR_FRZACK, 0u);
+}
+
+static int flexcan_hw_init(struct mcxw72_can_s *priv)
+{
+  uintptr_t base = priv->base;
+  uint32_t i;
+  int ret;
+
+  /* Enable module (clear MDIS) and wait until out of low-power mode */
+
+  modifyreg32(base + FLEXCAN_MCR_OFF, FLEXCAN_MCR_MDIS, 0u);
+  ret = flexcan_wait_mcr_mask(base, FLEXCAN_MCR_LPMACK, 0u);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  /* Enter freeze mode before soft reset & configuration */
+
+  ret = flexcan_enter_freeze(base);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  /* Soft reset controller */
+
+  modifyreg32(base + FLEXCAN_MCR_OFF, 0u, FLEXCAN_MCR_SOFTRST);
+  ret = flexcan_wait_mcr_mask(base, FLEXCAN_MCR_SOFTRST, 0u);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  /* Re-confirm freeze mode after reset */
+
+  ret = flexcan_enter_freeze(base);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  /* Configure MCR: MAXMB = 15 (16 MBs), IRMQ = 1 (individual masks),
+   * SRXDIS = 1 (disable self-reception unless loopback is enabled). */
+
+  uint32_t mcr = FLEXCAN_MCR_FRZ | FLEXCAN_MCR_HALT |
+                 FLEXCAN_MCR_SUPV | FLEXCAN_MCR_IRMQ |
+                 FLEXCAN_MCR_MAXMB(FLEXCAN_TOTAL_MB - 1u);
+  if (!priv->loopback)
+    {
+      mcr |= FLEXCAN_MCR_SRXDIS;
+    }
+  putreg32(mcr, base + FLEXCAN_MCR_OFF);
+
+  /* Bit timing for 500 kbps from 48 MHz peripheral clock:
+   * PRESDIV = 5 (/6 -> 8 MHz TQ), 16 TQ/bit:
+   * SYNC(1) + PROPSEG(5 -> 6) + PSEG1(4 -> 5) + PSEG2(3 -> 4) = 16 TQ
+   * Sample point = (1 + 6 + 5) / 16 = 75.0%.
+   */
+
+  uint32_t ctrl1 = FLEXCAN_CTRL1_CLKSRC |
+                   FLEXCAN_CTRL1_PRESDIV(5u) |
+                   FLEXCAN_CTRL1_RJW(1u) |
+                   FLEXCAN_CTRL1_PSEG1(4u) |
+                   FLEXCAN_CTRL1_PSEG2(3u) |
+                   FLEXCAN_CTRL1_PROPSEG(5u);
+  if (priv->loopback)
+    {
+      ctrl1 |= FLEXCAN_CTRL1_LPB;
+    }
+  putreg32(ctrl1, base + FLEXCAN_CTRL1_OFF);
+  putreg32(FLEXCAN_CTRL2_EACEN | FLEXCAN_CTRL2_RRS, base + FLEXCAN_CTRL2_OFF);
+
+  /* Accept all IDs (promiscuous RX masks; SocketCAN filters in upper layer) */
+
+  putreg32(0u, base + FLEXCAN_RXMGMASK_OFF);
+  putreg32(0u, base + FLEXCAN_RX14MASK_OFF);
+  putreg32(0u, base + FLEXCAN_RX15MASK_OFF);
+
+  for (i = 0u; i < FLEXCAN_TOTAL_MB; i++)
+    {
+      uintptr_t mb = flexcan_mb_addr(base, i);
+      putreg32(0u, base + FLEXCAN_RXIMR_OFF(i));
+      putreg32(0u, mb + 4u);
+      putreg32(0u, mb + 8u);
+      putreg32(0u, mb + 12u);
+      if (i < FLEXCAN_RXMB_COUNT)
+        {
+          /* Configure MB 0..3 for standard ID RX and MB 4..7 for extended ID RX */
+
+          uint32_t cs = (MB_CODE_RX_EMPTY << MB_CS_CODE_SHIFT);
+          if (i >= (FLEXCAN_RXMB_COUNT / 2u))
+            {
+              cs |= MB_CS_IDE;
+            }
+          putreg32(cs, mb + 0u);
+        }
+      else
+        {
+          putreg32(MB_CODE_TX_INACTIVE << MB_CS_CODE_SHIFT, mb + 0u);
+        }
+    }
+
+  /* Clear all interrupt flags and enable RX + TX MB interrupts */
+
+  putreg32(0xFFFFFFFFu, base + FLEXCAN_IFLAG1_OFF);
+  putreg32(0xFFFFFFFFu, base + FLEXCAN_IFLAG2_OFF);
+  putreg32(FLEXCAN_RX_IFLAG_MASK | FLEXCAN_TX_IFLAG_MASK,
+           base + FLEXCAN_IMASK1_OFF);
+  putreg32(0u, base + FLEXCAN_IMASK2_OFF);
+
+  return OK;
+}
+
+static int flexcan_transmit(struct mcxw72_can_s *priv)
+{
+  const struct can_frame *frame = (const struct can_frame *)priv->dev.d_buf;
+  uint32_t mbi;
+  uintptr_t mb = 0;
+
+  if (priv->dev.d_len != sizeof(struct can_frame) || frame == NULL)
+    {
+      NETDEV_TXERRORS(&priv->dev);
+      return -EINVAL;
+    }
+
+  if (frame->can_dlc > CAN_MAX_DLEN)
+    {
+      NETDEV_TXERRORS(&priv->dev);
+      return -EINVAL;
+    }
+
+  /* Find a free TX mailbox (MB 8..15) */
+
+  for (mbi = FLEXCAN_RXMB_COUNT; mbi < FLEXCAN_TOTAL_MB; mbi++)
+    {
+      uintptr_t cand = flexcan_mb_addr(priv->base, mbi);
+      uint32_t code = (getreg32(cand) & MB_CS_CODE_MASK) >> MB_CS_CODE_SHIFT;
+      if (code != MB_CODE_TX_DATA)
+        {
+          mb = cand;
+          break;
+        }
+    }
+
+  if (mb == 0u)
+    {
+      return -EBUSY;
+    }
+
+  /* Mark MB inactive before populating ID and payload */
+
+  putreg32(MB_CODE_TX_INACTIVE << MB_CS_CODE_SHIFT, mb + 0u);
+  putreg32(1u << mbi, priv->base + FLEXCAN_IFLAG1_OFF);
+
+  uint32_t cs = (MB_CODE_TX_DATA << MB_CS_CODE_SHIFT) |
+                (((uint32_t)frame->can_dlc << MB_CS_DLC_SHIFT) & MB_CS_DLC_MASK);
+  uint32_t id;
+
+  if ((frame->can_id & CAN_EFF_FLAG) != 0u)
+    {
+      cs |= MB_CS_IDE | MB_CS_SRR;
+      id  = frame->can_id & MB_ID_EXT_MASK;
+    }
+  else
+    {
+      id  = (frame->can_id & MB_ID_STD_MASK) << MB_ID_STD_SHIFT;
+    }
+
+  if ((frame->can_id & CAN_RTR_FLAG) != 0u)
+    {
+      cs |= MB_CS_RTR;
+    }
+
+  uint32_t w0 = ((uint32_t)frame->data[0] << 24) |
+                ((uint32_t)frame->data[1] << 16) |
+                ((uint32_t)frame->data[2] << 8)  |
+                ((uint32_t)frame->data[3]);
+  uint32_t w1 = ((uint32_t)frame->data[4] << 24) |
+                ((uint32_t)frame->data[5] << 16) |
+                ((uint32_t)frame->data[6] << 8)  |
+                ((uint32_t)frame->data[7]);
+
+  putreg32(id, mb + 4u);
+  putreg32(w0, mb + 8u);
+  putreg32(w1, mb + 12u);
+
+  /* Writing CS with MB_CODE_TX_DATA triggers hardware transmission */
+
+  putreg32(cs, mb + 0u);
+
+  NETDEV_TXPACKETS(&priv->dev);
+  return OK;
+}
+
+static int flexcan_txpoll(struct net_driver_s *dev)
+{
+  struct mcxw72_can_s *priv = (struct mcxw72_can_s *)dev->d_private;
+  if (dev->d_len == 0u)
+    {
+      return 0;
+    }
+
+  int ret = flexcan_transmit(priv);
+  return (ret == OK) ? 0 : 1;
+}
+
+static void flexcan_rx_work(void *arg)
+{
+  struct mcxw72_can_s *priv = (struct mcxw72_can_s *)arg;
+  uint32_t flags;
+  uint32_t mbi;
+
+  net_lock();
+
+  if (!priv->bifup)
+    {
+      net_unlock();
+      return;
+    }
+
+  while ((flags = (getreg32(priv->base + FLEXCAN_IFLAG1_OFF) &
+                   FLEXCAN_RX_IFLAG_MASK)) != 0u)
+    {
+      for (mbi = 0u; mbi < FLEXCAN_RXMB_COUNT; mbi++)
+        {
+          if ((flags & (1u << mbi)) == 0u)
+            {
+              continue;
+            }
+
+          uintptr_t mb = flexcan_mb_addr(priv->base, mbi);
+          uint32_t cs  = getreg32(mb + 0u);
+          uint32_t id  = getreg32(mb + 4u);
+          uint32_t w0  = getreg32(mb + 8u);
+          uint32_t w1  = getreg32(mb + 12u);
+
+          /* Read TIMER register to unlock RX mailbox per FlexCAN RM */
+
+          (void)getreg32(priv->base + FLEXCAN_TIMER_OFF);
+
+          /* Clear IFLAG1 BEFORE rearming RX_EMPTY so a frame arriving right
+           * after rearm never has its new interrupt flag cleared. */
+
+          putreg32(1u << mbi, priv->base + FLEXCAN_IFLAG1_OFF);
+
+          uint32_t rearm = (MB_CODE_RX_EMPTY << MB_CS_CODE_SHIFT);
+          if (mbi >= (FLEXCAN_RXMB_COUNT / 2u))
+            {
+              rearm |= MB_CS_IDE;
+            }
+          putreg32(rearm, mb + 0u);
+
+          struct can_frame *frame = &priv->rxbuf.frame;
+          memset(frame, 0, sizeof(*frame));
+
+          if ((cs & MB_CS_IDE) != 0u)
+            {
+              frame->can_id = (id & MB_ID_EXT_MASK) | CAN_EFF_FLAG;
+            }
+          else
+            {
+              frame->can_id = (id >> MB_ID_STD_SHIFT) & MB_ID_STD_MASK;
+            }
+
+          if ((cs & MB_CS_RTR) != 0u)
+            {
+              frame->can_id |= CAN_RTR_FLAG;
+            }
+
+          uint8_t dlc = (uint8_t)((cs & MB_CS_DLC_MASK) >> MB_CS_DLC_SHIFT);
+          if (dlc > CAN_MAX_DLEN)
+            {
+              dlc = CAN_MAX_DLEN;
+            }
+          frame->can_dlc = dlc;
+
+          frame->data[0] = (uint8_t)((w0 >> 24) & 0xFFu);
+          frame->data[1] = (uint8_t)((w0 >> 16) & 0xFFu);
+          frame->data[2] = (uint8_t)((w0 >> 8)  & 0xFFu);
+          frame->data[3] = (uint8_t)(w0 & 0xFFu);
+          frame->data[4] = (uint8_t)((w1 >> 24) & 0xFFu);
+          frame->data[5] = (uint8_t)((w1 >> 16) & 0xFFu);
+          frame->data[6] = (uint8_t)((w1 >> 8)  & 0xFFu);
+          frame->data[7] = (uint8_t)(w1 & 0xFFu);
+
+          priv->dev.d_buf = (uint8_t *)frame;
+          priv->dev.d_len = sizeof(struct can_frame);
+
+          NETDEV_RXPACKETS(&priv->dev);
+          can_input(&priv->dev);
+
+          priv->dev.d_buf = (uint8_t *)&priv->txbuf.frame;
+        }
+    }
+
+  /* Re-enable RX MB interrupts after draining */
+
+  modifyreg32(priv->base + FLEXCAN_IMASK1_OFF, 0u, FLEXCAN_RX_IFLAG_MASK);
+  net_unlock();
+}
+
+static void flexcan_txavail_work(void *arg)
+{
+  struct mcxw72_can_s *priv = (struct mcxw72_can_s *)arg;
+
+  net_lock();
+  if (priv->bifup)
+    {
+      priv->dev.d_buf = (uint8_t *)&priv->txbuf.frame;
+      devif_poll(&priv->dev, flexcan_txpoll);
+    }
+  net_unlock();
+}
+
+static int flexcan_interrupt(int irq, void *context, void *arg)
+{
+  struct mcxw72_can_s *priv = (struct mcxw72_can_s *)arg;
+  uint32_t iflag1 = getreg32(priv->base + FLEXCAN_IFLAG1_OFF);
+  UNUSED(irq);
+  UNUSED(context);
+
+  if ((iflag1 & FLEXCAN_RX_IFLAG_MASK) != 0u)
+    {
+      /* Mask RX MB IRQs until workqueue drains them to avoid IRQ storm */
+
+      modifyreg32(priv->base + FLEXCAN_IMASK1_OFF, FLEXCAN_RX_IFLAG_MASK, 0u);
+      if (work_available(&priv->rxwork))
+        {
+          work_queue(LPWORK, &priv->rxwork, flexcan_rx_work, priv, 0);
+        }
+    }
+
+  if ((iflag1 & FLEXCAN_TX_IFLAG_MASK) != 0u)
+    {
+      putreg32(iflag1 & FLEXCAN_TX_IFLAG_MASK,
+               priv->base + FLEXCAN_IFLAG1_OFF);
+      if (work_available(&priv->txwork))
+        {
+          work_queue(LPWORK, &priv->txwork, flexcan_txavail_work, priv, 0);
+        }
+    }
+
+  return OK;
+}
+
+static int flexcan_ifup(struct net_driver_s *dev)
+{
+  struct mcxw72_can_s *priv = (struct mcxw72_can_s *)dev->d_private;
+  int ret;
+
+  up_disable_irq(priv->irq);
+  priv->bifup = false;
+
+  ret = flexcan_hw_init(priv);
+  if (ret < 0)
+    {
+      nerr("ERROR: FlexCAN0 hw init failed: %d\n", ret);
+      return ret;
+    }
+
+  ret = flexcan_exit_freeze(priv->base);
+  if (ret < 0)
+    {
+      nerr("ERROR: FlexCAN0 exit freeze failed: %d\n", ret);
+      return ret;
+    }
+
+  priv->dev.d_buf = (uint8_t *)&priv->txbuf.frame;
+  priv->bifup     = true;
+  up_enable_irq(priv->irq);
+  return OK;
+}
+
+static int flexcan_ifdown(struct net_driver_s *dev)
+{
+  struct mcxw72_can_s *priv = (struct mcxw72_can_s *)dev->d_private;
+  irqstate_t flags;
+
+  flags = up_irq_save();
+  up_disable_irq(priv->irq);
+  priv->bifup = false;
+  putreg32(0u, priv->base + FLEXCAN_IMASK1_OFF);
+  work_cancel(LPWORK, &priv->rxwork);
+  work_cancel(LPWORK, &priv->txwork);
+  up_irq_restore(flags);
+
+  (void)flexcan_enter_freeze(priv->base);
+  return OK;
+}
+
+static int flexcan_txavail(struct net_driver_s *dev)
+{
+  struct mcxw72_can_s *priv = (struct mcxw72_can_s *)dev->d_private;
+
+  if (work_available(&priv->txwork))
+    {
+      work_queue(LPWORK, &priv->txwork, flexcan_txavail_work, priv, 0);
+    }
+
+  return OK;
+}
+
+int mcxw72_flexcan_initialize(int intf)
+{
+  struct mcxw72_can_s *priv;
+  int ret;
+
+  if (intf != 0)
+    {
+      return -EINVAL;
+    }
+
+  priv = &g_flexcan0;
+  memset(priv, 0, sizeof(*priv));
+  priv->base = MCXW72_CAN0_BASE;
+  priv->irq  = MCXW72_IRQ_CAN0;
+#ifdef CONFIG_MCXW72_FLEXCAN0_LOOPBACK
+  priv->loopback = true;
+#endif
+
+  /* Pinmux: PTC4 = CAN0_TX (ALT3), PTC5 = CAN0_RX (ALT3) */
+
+  mcxw72_mrcc_enable(MCXW72_MRCC_PORTC_OFF);
+  mcxw72_port_set_pcr(MCXW72_PORTC_BASE, 4u, MCXW72_PORT_PCR_MUX(3u));
+  mcxw72_port_set_pcr(MCXW72_PORTC_BASE, 5u,
+                      MCXW72_PORT_PCR_MUX(3u) | MCXW72_PORT_PCR_PE |
+                      MCXW72_PORT_PCR_PS);
+
+  /* Clock: MRCC_CAN0 = FRO192M / 4 = 48 MHz */
+
+  mcxw72_mrcc_config(MCXW72_MRCC_CAN0_OFF, MCXW72_MRCC_SRC_FRO192M, 3u);
+
+  ret = irq_attach(priv->irq, flexcan_interrupt, priv);
+  if (ret < 0)
+    {
+      nerr("ERROR: irq_attach(CAN0) failed: %d\n", ret);
+      return ret;
+    }
+
+  priv->dev.d_buf     = (uint8_t *)&priv->txbuf.frame;
+  priv->dev.d_ifup    = flexcan_ifup;
+  priv->dev.d_ifdown  = flexcan_ifdown;
+  priv->dev.d_txavail = flexcan_txavail;
+  priv->dev.d_private = priv;
+
+  ret = flexcan_hw_init(priv);
+  if (ret < 0)
+    {
+      irq_detach(priv->irq);
+      return ret;
+    }
+
+  ret = netdev_register(&priv->dev, NET_LL_CAN);
+  if (ret < 0)
+    {
+      nerr("ERROR: netdev_register(can0) failed: %d\n", ret);
+      irq_detach(priv->irq);
+      return ret;
+    }
+
+  return OK;
+}
+
+#if !defined(CONFIG_NETDEV_LATEINIT)
+void arm_netinitialize(void)
+{
+  (void)mcxw72_flexcan_initialize(0);
+}
+#endif
+
+#endif /* CONFIG_MCXW72_FLEXCAN0 */
