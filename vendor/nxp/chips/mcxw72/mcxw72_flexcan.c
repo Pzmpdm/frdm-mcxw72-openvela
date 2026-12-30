@@ -26,6 +26,7 @@
 #include <nuttx/net/net.h>
 #include <nuttx/net/netdev.h>
 #include <nuttx/net/can.h>
+#include <nuttx/net/ioctl.h>
 #include <arch/irq.h>
 
 #include "arm_internal.h"
@@ -139,6 +140,13 @@ struct mcxw72_can_s
   struct mcxw72_can_buf_s rxbuf;
   struct can_frame        pending_tx;
   clock_t                 rtr_deadline[FLEXCAN_TXMB_COUNT];
+  uint16_t                arbi_bitrate;  /* Nominal bitrate in kbit/s */
+  uint16_t                arbi_samplep;  /* Nominal sample point in % */
+  uint8_t                 presdiv;
+  uint8_t                 propseg;
+  uint8_t                 pseg1;
+  uint8_t                 pseg2;
+  uint8_t                 rjw;
   uint8_t                 rtr_pending_mask;
   bool                    pending_valid;
   bool                    bifup;
@@ -148,6 +156,76 @@ struct mcxw72_can_s
 static struct mcxw72_can_s g_flexcan0;
 static void flexcan_rtr_reap_work(void *arg);
 static void flexcan_drain_tx(struct mcxw72_can_s *priv);
+
+/* Compute validated FlexCAN0 CTRL1 nominal timing from 48 MHz peripheral clock
+ * (16 TQ/bit). Supported nominal rates: 125, 250, 500 (default), 1000 kbit/s;
+ * sample points: 0/75 (75.0%) or 87/88 (87.5%). */
+
+static int flexcan_calc_nominal_timing(uint16_t bitrate_kbps,
+                                       uint16_t samplep_pct,
+                                       uint16_t *out_samplep,
+                                       uint8_t *out_presdiv,
+                                       uint8_t *out_propseg,
+                                       uint8_t *out_pseg1,
+                                       uint8_t *out_pseg2,
+                                       uint8_t *out_rjw)
+{
+  uint8_t presdiv;
+  uint8_t propseg;
+  uint8_t pseg1;
+  uint8_t pseg2;
+  uint8_t rjw = 1u;
+  uint16_t norm_sp;
+
+  switch (bitrate_kbps)
+    {
+      case 125u:
+        presdiv = 23u; /* 48 MHz / (24 * 16) = 125 kbit/s */
+        break;
+      case 250u:
+        presdiv = 11u; /* 48 MHz / (12 * 16) = 250 kbit/s */
+        break;
+      case 500u:
+        presdiv = 5u;  /* 48 MHz / (6 * 16)  = 500 kbit/s */
+        break;
+      case 1000u:
+        presdiv = 2u;  /* 48 MHz / (3 * 16)  = 1000 kbit/s */
+        break;
+      default:
+        return -EINVAL;
+    }
+
+  if (samplep_pct == 0u || samplep_pct == 75u)
+    {
+      /* SYNC(1) + PROPSEG(5->6) + PSEG1(4->5) + PSEG2(3->4) = 16 TQ -> 75.0% */
+
+      propseg = 5u;
+      pseg1   = 4u;
+      pseg2   = 3u;
+      norm_sp = 75u;
+    }
+  else if (samplep_pct == 87u || samplep_pct == 88u)
+    {
+      /* SYNC(1) + PROPSEG(6->7) + PSEG1(5->6) + PSEG2(1->2) = 16 TQ -> 87.5% */
+
+      propseg = 6u;
+      pseg1   = 5u;
+      pseg2   = 1u;
+      norm_sp = 87u;
+    }
+  else
+    {
+      return -EINVAL;
+    }
+
+  *out_samplep = norm_sp;
+  *out_presdiv = presdiv;
+  *out_propseg = propseg;
+  *out_pseg1   = pseg1;
+  *out_pseg2   = pseg2;
+  *out_rjw     = rjw;
+  return OK;
+}
 
 static inline uintptr_t flexcan_mb_addr(uintptr_t base, uint32_t idx)
 {
@@ -237,18 +315,16 @@ static int flexcan_hw_init(struct mcxw72_can_s *priv)
     }
   putreg32(mcr, base + FLEXCAN_MCR_OFF);
 
-  /* Bit timing for 500 kbps from 48 MHz peripheral clock:
-   * PRESDIV = 5 (/6 -> 8 MHz TQ), 16 TQ/bit:
-   * SYNC(1) + PROPSEG(5 -> 6) + PSEG1(4 -> 5) + PSEG2(3 -> 4) = 16 TQ
-   * Sample point = (1 + 6 + 5) / 16 = 75.0%.
-   */
+  /* Program validated nominal bit timing from 48 MHz peripheral clock
+   * (16 TQ/bit; default 500 kbps @ 75.0% SP: PRESDIV=5, PROPSEG=5,
+   * PSEG1=4, PSEG2=3, RJW=1). */
 
   uint32_t ctrl1 = FLEXCAN_CTRL1_CLKSRC |
-                   FLEXCAN_CTRL1_PRESDIV(5u) |
-                   FLEXCAN_CTRL1_RJW(1u) |
-                   FLEXCAN_CTRL1_PSEG1(4u) |
-                   FLEXCAN_CTRL1_PSEG2(3u) |
-                   FLEXCAN_CTRL1_PROPSEG(5u);
+                   FLEXCAN_CTRL1_PRESDIV(priv->presdiv) |
+                   FLEXCAN_CTRL1_RJW(priv->rjw) |
+                   FLEXCAN_CTRL1_PSEG1(priv->pseg1) |
+                   FLEXCAN_CTRL1_PSEG2(priv->pseg2) |
+                   FLEXCAN_CTRL1_PROPSEG(priv->propseg);
   if (priv->loopback)
     {
       ctrl1 |= FLEXCAN_CTRL1_LPB;
@@ -883,6 +959,7 @@ static int flexcan_ifup(struct net_driver_s *dev)
 
   priv->dev.d_buf = (uint8_t *)&priv->txbuf.frame;
   priv->bifup     = true;
+  netdev_carrier_on(&priv->dev);
   up_enable_irq(priv->irq);
   return OK;
 }
@@ -934,16 +1011,21 @@ static int flexcan_ifdown(struct net_driver_s *dev)
       if (rb_ret < 0)
         {
           /* Both freeze entry and rollback exit failed (stuck controller).
-           * Finalize driver DOWN state and clear IFF_UP/IFF_RUNNING so the
-           * stack never advertises a false UP state and a subsequent direct
-           * ifup can invoke flexcan_ifup() to soft-reset and recover. */
+           * Finalize driver DOWN state, emit exactly one NETDEV_DOWN carrier
+           * notification via netdev_carrier_off() so poll/select waiters wake
+           * with POLLHUP|POLLERR (note: upstream NuttX can_recvmsg() only
+           * subscribes to CAN_NEWDATA|CAN_POLL, so indefinite blocking recv
+           * requires SO_RCVTIMEO or poll()), and clear IFF_UP so direct ifup
+           * can soft-reset and recover. Ordinary ifdown returns OK and lets
+           * netdev_ifdown() emit NETDEV_DOWN once without duplication. */
 
           syslog(LOG_ERR,
                  "ERROR: FlexCAN0 ifdown rollback exit-freeze failed: %d "
                  "(controller stuck; forcing interface DOWN)\n",
                  rb_ret);
           flexcan_finalize_down(priv);
-          dev->d_flags &= ~(IFF_UP | IFF_RUNNING);
+          netdev_carrier_off(&priv->dev);
+          dev->d_flags &= ~IFF_UP;
           return ret;
         }
 
@@ -989,6 +1071,90 @@ static int flexcan_txavail(struct net_driver_s *dev)
   return OK;
 }
 
+#ifdef CONFIG_NETDEV_IOCTL
+static int flexcan_ioctl(struct net_driver_s *dev, int cmd,
+                         unsigned long arg)
+{
+  struct mcxw72_can_s *priv = (struct mcxw72_can_s *)dev->d_private;
+  int ret = -ENOTTY;
+
+  switch (cmd)
+    {
+#ifdef CONFIG_NETDEV_CAN_BITRATE_IOCTL
+      case SIOCGCANBITRATE:
+        {
+          struct can_ioctl_data_s *req =
+            (struct can_ioctl_data_s *)((uintptr_t)arg);
+
+          if (req == NULL)
+            {
+              return -EINVAL;
+            }
+
+          req->arbi_bitrate = priv->arbi_bitrate;
+          req->arbi_samplep = priv->arbi_samplep;
+          req->data_bitrate = 0u;
+          req->data_samplep = 0u;
+          ret = OK;
+        }
+        break;
+
+      case SIOCSCANBITRATE:
+        {
+          struct can_ioctl_data_s *req =
+            (struct can_ioctl_data_s *)((uintptr_t)arg);
+          uint16_t norm_sp;
+          uint8_t presdiv;
+          uint8_t propseg;
+          uint8_t pseg1;
+          uint8_t pseg2;
+          uint8_t rjw;
+
+          if (req == NULL)
+            {
+              return -EINVAL;
+            }
+
+          if (priv->bifup || (dev->d_flags & IFF_UP) != 0u)
+            {
+              return -EBUSY;
+            }
+
+          /* Phase 4A.1 Classic CAN only; reject non-zero FD data-phase rate */
+
+          if (req->data_bitrate != 0u || req->data_samplep != 0u)
+            {
+              return -EINVAL;
+            }
+
+          ret = flexcan_calc_nominal_timing(req->arbi_bitrate,
+                                            req->arbi_samplep,
+                                            &norm_sp, &presdiv,
+                                            &propseg, &pseg1,
+                                            &pseg2, &rjw);
+          if (ret == OK)
+            {
+              priv->arbi_bitrate = req->arbi_bitrate;
+              priv->arbi_samplep = norm_sp;
+              priv->presdiv      = presdiv;
+              priv->propseg      = propseg;
+              priv->pseg1        = pseg1;
+              priv->pseg2        = pseg2;
+              priv->rjw          = rjw;
+            }
+        }
+        break;
+#endif /* CONFIG_NETDEV_CAN_BITRATE_IOCTL */
+
+      default:
+        ret = -ENOTTY;
+        break;
+    }
+
+  return ret;
+}
+#endif /* CONFIG_NETDEV_IOCTL */
+
 int mcxw72_flexcan_initialize(int intf)
 {
   struct mcxw72_can_s *priv;
@@ -1001,8 +1167,15 @@ int mcxw72_flexcan_initialize(int intf)
 
   priv = &g_flexcan0;
   memset(priv, 0, sizeof(*priv));
-  priv->base = MCXW72_CAN0_BASE;
-  priv->irq  = MCXW72_IRQ_CAN0;
+  priv->base         = MCXW72_CAN0_BASE;
+  priv->irq          = MCXW72_IRQ_CAN0;
+  priv->arbi_bitrate = 500u;
+  priv->arbi_samplep = 75u;
+  priv->presdiv      = 5u;
+  priv->propseg      = 5u;
+  priv->pseg1        = 4u;
+  priv->pseg2        = 3u;
+  priv->rjw          = 1u;
 #ifdef CONFIG_MCXW72_FLEXCAN0_LOOPBACK
   priv->loopback = true;
 #endif
@@ -1030,6 +1203,9 @@ int mcxw72_flexcan_initialize(int intf)
   priv->dev.d_ifup    = flexcan_ifup;
   priv->dev.d_ifdown  = flexcan_ifdown;
   priv->dev.d_txavail = flexcan_txavail;
+#ifdef CONFIG_NETDEV_IOCTL
+  priv->dev.d_ioctl   = flexcan_ioctl;
+#endif
   priv->dev.d_private = priv;
 
   ret = flexcan_hw_init(priv);

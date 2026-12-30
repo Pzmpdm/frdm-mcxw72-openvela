@@ -19,3 +19,13 @@ endif()
 target_sources(board PRIVATE ${SRCS})
 target_include_directories(board PRIVATE ${NUTTX_CHIP_ABS_DIR}
                                          ${NUTTX_CHIP_ABS_DIR}/include)
+
+if(CONFIG_FRDM_MCXW72_CANCTL)
+  nuttx_add_application(
+    NAME
+    canctl
+    STACKSIZE
+    2048
+    SRCS
+    mcxw72_canctl.c)
+endif()

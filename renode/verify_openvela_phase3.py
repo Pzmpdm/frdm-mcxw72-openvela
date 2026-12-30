@@ -320,7 +320,7 @@ def main() -> int:
          ("mtd0" in vcom_text(st_init)) and ("timer0" in vcom_text(st_init))),
         ("Initial SocketCAN can0 UP in ifconfig",
          ("ifup can0...OK" in vcom_text(st_init)) and
-         bool(re.search(r"can0.*UP\s+mtu\s+16", vcom_text(st_init)))),
+         bool(re.search(r"can0.*(?:UP|RUNNING)\s+mtu\s+16", vcom_text(st_init)))),
         ("LPTMR0 timer interrupt fired (nsignals >= 3, mid-countdown observed, Finished)",
          ("Finished" in st_timer) and (max_signals >= 3) and has_mid_countdown),
         ("CANHub peer received std frame 0x123 DEADBEEF",
@@ -351,7 +351,7 @@ def main() -> int:
          sat_rx_ok),
         ("Failed ifdown rollback (R2-03): freeze timeout retains UP & immediate 310->311 TX works without ifup",
          ("ifdown can0...OK" not in st_rollback) and
-         bool(re.search(r"can0.*UP\s+mtu\s+16", st_rollback)) and
+         bool(re.search(r"can0.*(?:UP|RUNNING)\s+mtu\s+16", st_rollback)) and
          ("id=0x310 ext=False rtr=False len=4 data=FEEDBEEF" in peer_text) and
          bool(re.search(r"can0\s+311\s+\[4\]\s+FE\s+ED\s+BE\s+EF", st_rollback))),
         ("Failed ifdown stuck-exit rollback (R3-03/R4-01): forces DOWN, rejects 0x315, direct ifup recovers 316->317",
@@ -373,7 +373,7 @@ def main() -> int:
          ("write:" in st_up) and
          ("id=0x323" not in peer_text) and
          ("ifup can0...OK" in st_up) and
-         bool(re.search(r"can0.*UP\s+mtu\s+16", st_up)) and
+         bool(re.search(r"can0.*(?:UP|RUNNING)\s+mtu\s+16", st_up)) and
          ("id=0x321 ext=False rtr=False len=4 data=11223344" in peer_text) and
          bool(re.search(r"can0\s+322\s+\[4\]\s+11\s+22\s+33\s+44", st_up))),
         ("Phase 2 uORB sensor_accel0 healthy under full config",

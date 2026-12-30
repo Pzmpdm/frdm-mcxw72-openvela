@@ -40,4 +40,9 @@ config FRDM_MCXW72_ALS_PT19
 	default n
 	depends on MCXW72_LPADC0 && SENSORS
 
+config FRDM_MCXW72_CANCTL
+	bool "Install out-of-tree NSH utility 'canctl' (bitrate ioctl & pollwait)"
+	default n
+	depends on MCXW72_FLEXCAN0 && NETDEV_IOCTL && NETDEV_CAN_BITRATE_IOCTL
+
 endif

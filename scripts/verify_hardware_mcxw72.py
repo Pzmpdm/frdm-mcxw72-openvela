@@ -92,8 +92,20 @@ def main() -> int:
         out_timer = run("timer -d /dev/timer0", 1.5)
         out_can_up1 = run("ifup can0", 0.6)
         out_if_up1 = run("ifconfig", 0.6)
+        out_can_get0 = run("canctl get", 0.5)
+        out_can_busy = run("canctl set 250 75", 0.5)
         out_can_down = run("ifdown can0", 0.6)
         out_if_down = run("ifconfig", 0.6)
+        out_can_inv = run("canctl set 333 75", 0.5)
+        out_can_125 = run("canctl set 125 75", 0.5)
+        out_can_up125 = run("ifup can0", 0.6)
+        out_can_get125 = run("canctl get", 0.5)
+        out_can_down125 = run("ifdown can0", 0.6)
+        out_can_1000 = run("canctl set 1000 87", 0.5)
+        out_can_up1000 = run("ifup can0", 0.6)
+        out_can_get1000 = run("canctl get", 0.5)
+        out_can_down1000 = run("ifdown can0", 0.6)
+        out_can_500 = run("canctl set 500 75", 0.5)
         out_can_up2 = run("ifup can0", 0.6)
         out_if_up2 = run("ifconfig", 0.6)
         out_free = run("free", 0.6)
@@ -149,11 +161,24 @@ def main() -> int:
         (f"LPTMR0 /dev/timer0 interrupts fired (nsignals={max_signals}, Finished)", timer_ok),
         ("FlexCAN0 can0 UP -> DOWN -> UP lifecycle",
          ("ifup can0...OK" in out_can_up1) and
-         bool(re.search(r"can0.*UP\s+mtu\s+16", out_if_up1)) and
+         bool(re.search(r"can0.*(?:UP|RUNNING)\s+mtu\s+16", out_if_up1)) and
          ("ifdown can0...OK" in out_can_down) and
          bool(re.search(r"can0.*DOWN\s+mtu\s+16", out_if_down)) and
          ("ifup can0...OK" in out_can_up2) and
-         bool(re.search(r"can0.*UP\s+mtu\s+16", out_if_up2))),
+         bool(re.search(r"can0.*(?:UP|RUNNING)\s+mtu\s+16", out_if_up2))),
+        ("FlexCAN0 Phase 4A.1 bitrate ioctl (500->EBUSY/EINVAL->125->1000@87%->500)",
+         ("can0 bitrate=500 samplep=75" in out_can_get0) and
+         ("errno=16" in out_can_busy) and
+         ("errno=22" in out_can_inv) and
+         ("canctl set OK: can0 bitrate=125" in out_can_125) and
+         ("ifup can0...OK" in out_can_up125) and
+         ("can0 bitrate=125 samplep=75" in out_can_get125) and
+         ("ifdown can0...OK" in out_can_down125) and
+         ("canctl set OK: can0 bitrate=1000" in out_can_1000) and
+         ("ifup can0...OK" in out_can_up1000) and
+         ("can0 bitrate=1000 samplep=87" in out_can_get1000) and
+         ("ifdown can0...OK" in out_can_down1000) and
+         ("canctl set OK: can0 bitrate=500" in out_can_500)),
         (f"Heap healthy (free={free_bytes} B > 180000 B)", free_bytes > 180000),
         (f"No WDOG0 reset (monotonic /proc/uptime {t1:.2f}s -> {t2:.2f}s, delta={uptime_delta:.2f}s >= 5.0s)",
          (uptime_delta >= 5.0) and (t2 > t1) and no_boot_banner),
