@@ -40,7 +40,10 @@ RTC_INT32_MAX = 0x7FFFFFFF
 RTC_RESTORE_HEADROOM_S = 300
 RTC_MAX_RESTORABLE_EPOCH = RTC_INT32_MAX - RTC_RESTORE_HEADROOM_S
 
-_RTC_CANDIDATE_RE = re.compile(r"\b(?:rtc0|epoch\s*=|p5ctl\s+rtc\s+get\s+ERROR)\b", re.IGNORECASE)
+_RTC_CANDIDATE_RE = re.compile(
+    r"\b(?:rtc0\b|epoch\s*=|p5ctl\s+rtc\s+get\s+ERROR\b)",
+    re.IGNORECASE,
+)
 _RTC_SNAPSHOT_RE = re.compile(
     r"^\s*rtc0 epoch=(\d+) (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) set=([01])\s*$"
 )

@@ -49,18 +49,17 @@ class TestRtcPreflightAndRestoration(unittest.TestCase):
         self.assertIsNone(hw.parse_rtc_get_snapshot("rtc0 epoch=123 1970-01-01 00:02:03 set=2"))
         self.assertIsNone(hw.parse_rtc_get_snapshot(""))
         # Mixed valid + malformed/ambiguous candidate lines MUST be rejected (R3-M01)
-        self.assertIsNone(hw.parse_rtc_get_snapshot(
-            "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
-            "rtc0 epoch=0 1970-01-01 00:00:00 set=2\n"
-        ))
-        self.assertIsNone(hw.parse_rtc_get_snapshot(
-            "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
-            "rtc0 epoch=123x 1970-01-01 00:02:03 set=1\n"
-        ))
-        self.assertIsNone(hw.parse_rtc_get_snapshot(
-            "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
-            "p5ctl rtc get ERROR: errno=110\n"
-        ))
+        mixed_samples = [
+            "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\nrtc0 epoch=0 1970-01-01 00:00:00 set=2\n",
+            "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\nrtc0 epoch=123x 1970-01-01 00:02:03 set=1\n",
+            "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\np5ctl rtc get ERROR: errno=110\n",
+            "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\nepoch=\n",
+            "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\nepoch= 123\n",
+            "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\nepoch=-1\n",
+        ]
+        for sample in mixed_samples:
+            with self.subTest(sample=sample):
+                self.assertIsNone(hw.parse_rtc_get_snapshot(sample))
 
     def test_refuses_missing_cold_malformed_and_inconsistent_snapshots(self) -> None:
         cases = [
@@ -74,6 +73,22 @@ class TestRtcPreflightAndRestoration(unittest.TestCase):
             ("mixed_valid_and_bad_epoch", (1000, 1), hw.parse_rtc_get_snapshot(
                 "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
                 "rtc0 epoch=123x 1970-01-01 00:02:03 set=1\n"
+            )),
+            ("mixed_valid_and_error", (1000, 1), hw.parse_rtc_get_snapshot(
+                "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
+                "p5ctl rtc get ERROR: errno=110\n"
+            )),
+            ("mixed_valid_and_empty_epoch", (1000, 1), hw.parse_rtc_get_snapshot(
+                "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
+                "epoch=\n"
+            )),
+            ("mixed_valid_and_spaced_epoch", (1000, 1), hw.parse_rtc_get_snapshot(
+                "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
+                "epoch= 123\n"
+            )),
+            ("mixed_valid_and_negative_epoch", (1000, 1), hw.parse_rtc_get_snapshot(
+                "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
+                "epoch=-1\n"
             )),
             ("valid_then_cold", (1000, 1), (0, 0)),
             ("non_monotonic", (1000, 1), (1000, 1)),
