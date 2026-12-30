@@ -153,13 +153,22 @@ sysbus.can0 FailFreezeAck true
 sysbus.can0 FailFreezeExit true
 sysbus.mculink_vcom Inject "ifdown can0"
 emulation RunFor "0.35"
-# While stuck-rollback kept controller disabled, TX must fail and NOT hit bus
+# Stuck rollback must force interface DOWN (never false UP) and reject TX 0x315
+sysbus.mculink_vcom Inject "ifconfig"
+emulation RunFor "0.15"
 sysbus.mculink_vcom Inject "cansend can0 315#DEAD0001"
 emulation RunFor "0.2"
+# Clear injected faults and verify DIRECT ifup (no extra ifdown!) recovers bidirectional 316->317
 sysbus.can0 FailFreezeAck false
 sysbus.can0 FailFreezeExit false
+sysbus.mculink_vcom Inject "ifup can0"
+emulation RunFor "0.2"
+sysbus.mculink_vcom Inject "candump -n 1 can0 &"
+emulation RunFor "0.1"
+sysbus.mculink_vcom Inject "cansend can0 316#DEAD0002"
+emulation RunFor "0.25"
 
-# 6b. Phase 3A-4b (M-03 / R2-02 / R3-01): ifdown / DOWN rejection / concurrent ifup race / recovery
+# 6b. Phase 3A-4b (M-03 / R2-02 / R3-01 / R4-02): ifdown / foreground DOWN rejection / concurrent ifup race
 echo "STAGE_BEGIN_LIFECYCLE_DOWN"
 sysbus.mculink_vcom Inject "ifdown can0"
 emulation RunFor "0.15"
@@ -169,13 +178,13 @@ sysbus.mculink_vcom Inject "cansend can0 320#BAD00001"
 emulation RunFor "0.2"
 sysbus.mculink_vcom Inject "echo DOWN_TX_RC=$?"
 emulation RunFor "0.1"
-# Concurrent race: launch DOWN-stage cansend in background immediately before ifup!
-sysbus.mculink_vcom Inject "cansend can0 323#BAD00002 &"
-emulation RunFor "0.02"
 
 echo "STAGE_BEGIN_LIFECYCLE_UP"
+# Sub-tick (5 ms < 10 ms tick) handoff: background cansend submits while DOWN right before ifup!
+sysbus.mculink_vcom Inject "cansend can0 323#BAD00002 &"
+emulation RunFor "0.005"
 sysbus.mculink_vcom Inject "ifup can0"
-emulation RunFor "0.2"
+emulation RunFor "0.25"
 sysbus.mculink_vcom Inject "ifconfig"
 emulation RunFor "0.15"
 sysbus.mculink_vcom Inject "candump -n 1 can0 &"
@@ -345,20 +354,26 @@ def main() -> int:
          bool(re.search(r"can0.*UP\s+mtu\s+16", st_rollback)) and
          ("id=0x310 ext=False rtr=False len=4 data=FEEDBEEF" in peer_text) and
          bool(re.search(r"can0\s+311\s+\[4\]\s+FE\s+ED\s+BE\s+EF", st_rollback))),
-        ("Failed ifdown stuck-exit rollback (R3-03): failed exit-freeze logs fault & rejects TX 0x315",
+        ("Failed ifdown stuck-exit rollback (R3-03/R4-01): forces DOWN, rejects 0x315, direct ifup recovers 316->317",
+         ("ifdown can0...OK" not in st_rollback_stuck) and
          ("rollback exit-freeze failed" in st_rollback_stuck) and
+         bool(re.search(r"can0.*DOWN\s+mtu\s+16", st_rollback_stuck)) and
          ("write:" in st_rollback_stuck) and
-         ("id=0x315" not in peer_text)),
+         ("id=0x315" not in peer_text) and
+         ("ifup can0...OK" in st_rollback_stuck) and
+         ("id=0x316 ext=False rtr=False len=4 data=DEAD0002" in peer_text) and
+         bool(re.search(r"can0\s+317\s+\[4\]\s+DE\s+AD\s+00\s+02", st_rollback_stuck))),
         ("Lifecycle DOWN: ifdown can0 succeeded and ifconfig reports DOWN",
          ("ifdown can0...OK" in st_down) and
          bool(re.search(r"can0.*DOWN\s+mtu\s+16", st_down))),
-        ("Lifecycle DOWN (R2-02/R3-01): foreground 0x320 & concurrent-ifup 0x323 rejected and NEVER escape onto bus",
-         ("write:" in st_down) and (down_tx_rc != 0) and
-         ("id=0x320" not in peer_text) and ("id=0x323" not in peer_text)),
-        ("Lifecycle UP: second ifup can0 succeeded and ifconfig reports UP",
+        ("Lifecycle DOWN (R2-02): foreground 0x320 rejected with write error & non-zero rc, NEVER escapes onto bus",
+         ("write:" in st_down) and (down_tx_rc != 0) and ("id=0x320" not in peer_text)),
+        ("Lifecycle UP concurrent race (R3-01/R4-02): back-to-back 0x323 & + ifup spawns/rejects 0x323 & recovers 321->322",
+         bool(re.search(r"cansend\s+\[\d+:\d+\]", st_up)) and
+         ("write:" in st_up) and
+         ("id=0x323" not in peer_text) and
          ("ifup can0...OK" in st_up) and
-         bool(re.search(r"can0.*UP\s+mtu\s+16", st_up))),
-        ("Lifecycle UP: post-recovery bidirectional echo 321 -> 322 [4] 11 22 33 44",
+         bool(re.search(r"can0.*UP\s+mtu\s+16", st_up)) and
          ("id=0x321 ext=False rtr=False len=4 data=11223344" in peer_text) and
          bool(re.search(r"can0\s+322\s+\[4\]\s+11\s+22\s+33\s+44", st_up))),
         ("Phase 2 uORB sensor_accel0 healthy under full config",

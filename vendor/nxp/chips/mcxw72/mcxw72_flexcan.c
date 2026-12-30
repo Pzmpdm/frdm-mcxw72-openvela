@@ -887,6 +887,23 @@ static int flexcan_ifup(struct net_driver_s *dev)
   return OK;
 }
 
+static void flexcan_finalize_down(struct mcxw72_can_s *priv)
+{
+  irqstate_t flags;
+
+  flags = up_irq_save();
+  priv->bifup            = false;
+  priv->pending_valid    = false;
+  priv->rtr_pending_mask = 0u;
+  putreg32(0u, priv->base + FLEXCAN_IMASK1_OFF);
+  work_cancel(LPWORK, &priv->irqwork);
+  work_cancel(LPWORK, &priv->txwork);
+  work_cancel(LPWORK, &priv->rtrwork);
+  up_irq_restore(flags);
+
+  flexcan_reject_down_tx(priv);
+}
+
 static int flexcan_ifdown(struct net_driver_s *dev)
 {
   struct mcxw72_can_s *priv = (struct mcxw72_can_s *)dev->d_private;
@@ -916,20 +933,17 @@ static int flexcan_ifdown(struct net_driver_s *dev)
       rb_ret = flexcan_exit_freeze(priv->base);
       if (rb_ret < 0)
         {
+          /* Both freeze entry and rollback exit failed (stuck controller).
+           * Finalize driver DOWN state and clear IFF_UP/IFF_RUNNING so the
+           * stack never advertises a false UP state and a subsequent direct
+           * ifup can invoke flexcan_ifup() to soft-reset and recover. */
+
           syslog(LOG_ERR,
                  "ERROR: FlexCAN0 ifdown rollback exit-freeze failed: %d "
-                 "(controller stuck; keeping IRQs masked)\n",
+                 "(controller stuck; forcing interface DOWN)\n",
                  rb_ret);
-          flags = up_irq_save();
-          priv->bifup            = false;
-          priv->pending_valid    = false;
-          priv->rtr_pending_mask = 0u;
-          putreg32(0u, priv->base + FLEXCAN_IMASK1_OFF);
-          work_cancel(LPWORK, &priv->irqwork);
-          work_cancel(LPWORK, &priv->txwork);
-          work_cancel(LPWORK, &priv->rtrwork);
-          up_irq_restore(flags);
-          flexcan_reject_down_tx(priv);
+          flexcan_finalize_down(priv);
+          dev->d_flags &= ~(IFF_UP | IFF_RUNNING);
           return ret;
         }
 
@@ -944,16 +958,7 @@ static int flexcan_ifdown(struct net_driver_s *dev)
 
   /* Hardware is safely frozen: finalize DOWN state and reject waiting TX */
 
-  flags = up_irq_save();
-  priv->bifup            = false;
-  priv->pending_valid    = false;
-  priv->rtr_pending_mask = 0u;
-  work_cancel(LPWORK, &priv->irqwork);
-  work_cancel(LPWORK, &priv->txwork);
-  work_cancel(LPWORK, &priv->rtrwork);
-  up_irq_restore(flags);
-
-  flexcan_reject_down_tx(priv);
+  flexcan_finalize_down(priv);
   return OK;
 }
 
