@@ -76,23 +76,32 @@ struct mcxw72_rtc_dev_s
 #endif
 };
 
-static uint32_t mcxw72_rtc_read_tsr(uintptr_t base)
+static int mcxw72_rtc_read_tsr(uintptr_t base, uint32_t *out_secs)
 {
   uint32_t a;
   uint32_t b;
-  int guard = 16;
+  int guard;
 
-  /* Double-read TSR to avoid async 32.768 kHz ripple */
+  if (out_secs == NULL)
+    {
+      return -EINVAL;
+    }
+
+  /* Double-read TSR until two consecutive reads match (32.768 kHz ripple) */
 
   a = getreg32(base + RTC_TSR_OFF);
-  do
+  for (guard = 0; guard < 32; guard++)
     {
-      b = a;
-      a = getreg32(base + RTC_TSR_OFF);
+      b = getreg32(base + RTC_TSR_OFF);
+      if (a == b)
+        {
+          *out_secs = a;
+          return OK;
+        }
+      a = b;
     }
-  while (a != b && --guard > 0);
 
-  return a;
+  return -ETIMEDOUT;
 }
 
 static void mcxw72_rtc_write_tsr(uintptr_t base, uint32_t secs)
@@ -125,10 +134,13 @@ static void mcxw72_rtc_ensure_hw_ready(uintptr_t base)
   sr = getreg32(base + RTC_SR_OFF);
   if ((sr & (RTC_SR_TIF | RTC_SR_TOF)) != 0u)
     {
-      /* Cold boot or invalid time: clear SWR if set, clear TIF by writing TSR=1 */
+      /* Cold VBAT boot or overflow: clear SWR if stuck, leave TIF=1 and
+       * TCE=0 untouched until RTC_SET_TIME explicitly initializes the clock.
+       * This preserves true VBAT hardware validity semantics across warm
+       * resets and power cycles without any arbitrary epoch threshold.
+       */
 
       modifyreg32(base + RTC_CR_OFF, RTC_CR_SWR, 0u);
-      mcxw72_rtc_write_tsr(base, 1u);
     }
   else if ((sr & RTC_SR_TCE) == 0u)
     {
@@ -213,14 +225,22 @@ static int mcxw72_rtc_rdtime(FAR struct rtc_lowerhalf_s *lower,
                              FAR struct rtc_time *rtctime)
 {
   struct mcxw72_rtc_dev_s *priv = (struct mcxw72_rtc_dev_s *)lower;
+  uint32_t raw_secs = 0u;
   time_t secs;
+  int ret;
 
   if (rtctime == NULL)
     {
       return -EINVAL;
     }
 
-  secs = (time_t)mcxw72_rtc_read_tsr(priv->base);
+  ret = mcxw72_rtc_read_tsr(priv->base, &raw_secs);
+  if (ret < 0)
+    {
+      return ret;
+    }
+
+  secs = (time_t)raw_secs;
   if (gmtime_r(&secs, (FAR struct tm *)rtctime) == NULL)
     {
       return -EINVAL;
@@ -256,23 +276,30 @@ static int mcxw72_rtc_settime(FAR struct rtc_lowerhalf_s *lower,
 static bool mcxw72_rtc_havesettime(FAR struct rtc_lowerhalf_s *lower)
 {
   struct mcxw72_rtc_dev_s *priv = (struct mcxw72_rtc_dev_s *)lower;
-  return priv->time_set || (mcxw72_rtc_read_tsr(priv->base) > 1000000000u);
+  uint32_t sr = getreg32(priv->base + RTC_SR_OFF);
+
+  /* Hardware-native VBAT validity: TIF==0, TOF==0, and TCE==1 */
+
+  return ((sr & (RTC_SR_TIF | RTC_SR_TOF | RTC_SR_TCE)) == RTC_SR_TCE);
 }
 
 #ifdef CONFIG_RTC_ALARM
-static int mcxw72_rtc_program_alarm(struct mcxw72_rtc_dev_s *priv,
-                                    uint32_t target_secs,
-                                    rtc_alarm_callback_t cb,
-                                    FAR void *cb_priv)
+static int mcxw72_rtc_program_alarm_locked(struct mcxw72_rtc_dev_s *priv,
+                                           uint32_t target_secs,
+                                           rtc_alarm_callback_t cb,
+                                           FAR void *cb_priv,
+                                           bool *fire_now)
 {
-  irqstate_t flags;
+  uint32_t now_after = 0u;
+  uint32_t sr;
+  int ret;
 
+  *fire_now = false;
   if (target_secs == 0u)
     {
       return -EINVAL;
     }
 
-  flags = up_irq_save();
   modifyreg32(priv->base + RTC_IER_OFF, RTC_IER_TAIE, 0u);
   putreg32(target_secs, priv->base + RTC_TAR_OFF);
   priv->alarm_secs   = target_secs;
@@ -280,7 +307,26 @@ static int mcxw72_rtc_program_alarm(struct mcxw72_rtc_dev_s *priv,
   priv->alarm_priv   = cb_priv;
   priv->alarm_active = true;
   modifyreg32(priv->base + RTC_IER_OFF, 0u, RTC_IER_TAIE);
-  up_irq_restore(flags);
+
+  /* Post-programming boundary check (M-03):
+   * Because the 32.768 kHz RTC counter runs asynchronously to the CPU,
+   * TSR may have reached or passed target_secs right before TAR latched
+   * (clearing TAF). If TSR >= target_secs while TAF == 0, handle the
+   * already-reached deadline deterministically instead of waiting 136 years.
+   */
+
+  ret = mcxw72_rtc_read_tsr(priv->base, &now_after);
+  sr = getreg32(priv->base + RTC_SR_OFF);
+  if (ret == OK && now_after >= target_secs && (sr & RTC_SR_TAF) == 0u)
+    {
+      modifyreg32(priv->base + RTC_IER_OFF, RTC_IER_TAIE, 0u);
+      putreg32(0u, priv->base + RTC_TAR_OFF);
+      priv->alarm_active = false;
+      priv->alarm_cb     = NULL;
+      priv->alarm_priv   = NULL;
+      *fire_now = true;
+    }
+
   return OK;
 }
 
@@ -290,6 +336,10 @@ static int mcxw72_rtc_setalarm(FAR struct rtc_lowerhalf_s *lower,
   struct mcxw72_rtc_dev_s *priv = (struct mcxw72_rtc_dev_s *)lower;
   struct tm tm_copy;
   time_t target;
+  uint32_t now = 0u;
+  irqstate_t flags;
+  bool fire_now = false;
+  int ret;
 
   if (alarminfo == NULL || alarminfo->id != 0)
     {
@@ -298,37 +348,93 @@ static int mcxw72_rtc_setalarm(FAR struct rtc_lowerhalf_s *lower,
 
   memcpy(&tm_copy, &alarminfo->time, sizeof(tm_copy));
   target = timegm(&tm_copy);
-  if (target <= 0 || (uint64_t)target > 0xFFFFFFFFull ||
-      (uint64_t)target <= (uint64_t)mcxw72_rtc_read_tsr(priv->base))
+  if (target <= 0 || (uint64_t)target > 0xFFFFFFFFull)
     {
       return -EINVAL;
     }
 
-  return mcxw72_rtc_program_alarm(priv, (uint32_t)target,
-                                  alarminfo->cb, alarminfo->priv);
+  flags = up_irq_save();
+  if ((getreg32(priv->base + RTC_SR_OFF) &
+       (RTC_SR_TIF | RTC_SR_TOF | RTC_SR_TCE)) != RTC_SR_TCE)
+    {
+      up_irq_restore(flags);
+      return -EINVAL;
+    }
+
+  ret = mcxw72_rtc_read_tsr(priv->base, &now);
+  if (ret < 0)
+    {
+      up_irq_restore(flags);
+      return ret;
+    }
+
+  if ((uint64_t)target <= (uint64_t)now)
+    {
+      up_irq_restore(flags);
+      return -EINVAL;
+    }
+
+  ret = mcxw72_rtc_program_alarm_locked(priv, (uint32_t)target,
+                                        alarminfo->cb, alarminfo->priv,
+                                        &fire_now);
+  up_irq_restore(flags);
+
+  if (ret == OK && fire_now && alarminfo->cb != NULL)
+    {
+      alarminfo->cb(alarminfo->priv, 0);
+    }
+
+  return ret;
 }
 
 static int mcxw72_rtc_setrelative(FAR struct rtc_lowerhalf_s *lower,
                                   FAR const struct lower_setrelative_s *alarminfo)
 {
   struct mcxw72_rtc_dev_s *priv = (struct mcxw72_rtc_dev_s *)lower;
-  uint32_t now;
+  uint32_t now = 0u;
   uint64_t target;
+  irqstate_t flags;
+  bool fire_now = false;
+  int ret;
 
   if (alarminfo == NULL || alarminfo->id != 0 || alarminfo->reltime <= 0)
     {
       return -EINVAL;
     }
 
-  now = mcxw72_rtc_read_tsr(priv->base);
-  target = (uint64_t)now + (uint64_t)alarminfo->reltime;
-  if (target > 0xFFFFFFFFull)
+  flags = up_irq_save();
+  if ((getreg32(priv->base + RTC_SR_OFF) &
+       (RTC_SR_TIF | RTC_SR_TOF | RTC_SR_TCE)) != RTC_SR_TCE)
     {
+      up_irq_restore(flags);
       return -EINVAL;
     }
 
-  return mcxw72_rtc_program_alarm(priv, (uint32_t)target,
-                                  alarminfo->cb, alarminfo->priv);
+  ret = mcxw72_rtc_read_tsr(priv->base, &now);
+  if (ret < 0)
+    {
+      up_irq_restore(flags);
+      return ret;
+    }
+
+  target = (uint64_t)now + (uint64_t)alarminfo->reltime;
+  if (target > 0xFFFFFFFFull)
+    {
+      up_irq_restore(flags);
+      return -EINVAL;
+    }
+
+  ret = mcxw72_rtc_program_alarm_locked(priv, (uint32_t)target,
+                                        alarminfo->cb, alarminfo->priv,
+                                        &fire_now);
+  up_irq_restore(flags);
+
+  if (ret == OK && fire_now && alarminfo->cb != NULL)
+    {
+      alarminfo->cb(alarminfo->priv, 0);
+    }
+
+  return ret;
 }
 
 static int mcxw72_rtc_cancelalarm(FAR struct rtc_lowerhalf_s *lower,
@@ -425,7 +531,13 @@ int up_rtc_initialize(void)
 
 time_t up_rtc_time(void)
 {
-  return (time_t)mcxw72_rtc_read_tsr(MCXW72_RTC_BASE);
+  uint32_t secs = 0u;
+  if (mcxw72_rtc_read_tsr(MCXW72_RTC_BASE, &secs) < 0)
+    {
+      return 0;
+    }
+
+  return (time_t)secs;
 }
 
 int up_rtc_settime(FAR const struct timespec *tp)

@@ -9,7 +9,7 @@
 ./scripts/build_mcxw72.sh full build
 ./scripts/build_mcxw72.sh canfd build
 
-# Run all 6 deterministic Renode suites (no hardware required; 82/82 checks total)
+# Run all 6 deterministic Renode suites (no hardware required; 83/83 checks total)
 for ph in 1 2 3 4 4_canfd 5; do
   HOME=/tmp/renode_home CFFIXED_USER_HOME=/tmp/renode_home python3 "renode/verify_openvela_phase${ph}.py"
 done

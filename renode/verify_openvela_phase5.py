@@ -1,19 +1,31 @@
 #!/usr/bin/env python3
 """Deterministic Renode end-to-end verification for FRDM-MCXW72 openvela Phase 5.
 
-Verifies the remaining CM33_0-safe board peripherals (NBU 0x48800000 untouched):
+Verifies all remaining CM33_0-safe board peripherals (NBU 0x48800000 untouched):
   - RTC (/dev/rtc0, 32.768 kHz, IRQ 32):
+      * 32.768 kHz sub-second TPR progression
       * RTC_SET_TIME / RTC_RD_TIME / RTC_HAVE_SET_TIME monotonic ticking
       * Negative control (reltime=0 -> EINVAL), RTC_CANCEL_ALARM, real relative
-        alarm signal delivery via IRQ 32
-      * VBAT retention across a real WDOG0 hardware reset (TSR preserved >= set epoch!)
+        alarm delivery via IRQ 32
+      * M-03 boundary-crossing regression test (TSR advances to TAR during TAR
+        write -> driver detects missed edge & delivers callback deterministically)
+      * Low-epoch (epoch=500) VBAT & .noinit `set=1` retention across a real
+        WDOG0 hardware reset (verified with sysbus.wdog0 ResetCount 0 -> 1!)
   - LPUART0 (/dev/ttyS1, PTA16/17 ALT6, IRQ 44):
       * PORTA PCR16/17 ALT6 pinmux verification
-      * External UARTEchoPeer (NO internal loopback!) verifying 48-byte exact TX/RX
-        echo & termios 115200 raw configuration while /dev/console & /dev/ttyS0 remain healthy
-  - LPIT0 (/dev/timer1, 48 MHz, IRQ 36):
-      * Periodic hardware timer interrupts via `timer -d /dev/timer1` (nsignals >= 3,
-        mid-countdown observed, Finished) completely independent from LPTMR0 `/dev/timer0`
+      * M-02/M-04 termios negative controls (unachievable 2.5 Mbps baud, PARENB,
+        CS7 rejected EINVAL with hardware BAUD register unchanged)
+      * Genuine hardware baud reconfiguration 115200 -> 921600 (0x0C000008,
+        OSR=12/13x, SBR=8, +0.16%) -> 115200 (0x19000020, OSR=25/26x, SBR=32)
+        verified both via software readback (incl. raw flags) and Renode sysbus
+        LPUART0 BAUD register readback
+      * External UARTEchoPeer (NO internal loopback!) verifying 47-byte exact
+        TX/RX echo while /dev/console & /dev/ttyS0 remain healthy
+  - LPIT0 (/dev/timer1, 48 MHz, IRQ 36) & LPTMR0 (/dev/timer0, 32.768 kHz, IRQ 34):
+      * Separated stages discarding pre-start stale lines, requiring active-state
+        (flags=00000003) mid-countdown & 0 -> 1 -> 2 -> 3 signal progression on EACH
+      * Simultaneous concurrent coexistence via `p5ctl timers` (both running at
+        once with distinct signals SIGUSR1/SIGUSR2 + mid-countdown + post-stop check)
   - CRC0 (0x40023000 hardware CRC accelerator):
       * IEEE 802.3 CRC-32 ("123456789" -> 0xCBF43926), CRC-16/CCITT-FALSE (0x29B1),
         CRC-16/MODBUS (0x4B37), 256-byte binary cross-check across all 3 modes,
@@ -56,33 +68,64 @@ echo "STAGE_BEGIN_P5_CRC"
 sysbus.mculink_vcom Inject "p5ctl crc test"
 emulation RunFor "0.2"
 
-# 3. LPUART0 (/dev/ttyS1) external echo peer TX/RX + termios
+# 3. LPUART0 (/dev/ttyS1): negative controls, genuine 921600<->115200 HW BAUD
+#    reconfig, raw-mode readback & 47B external-peer echo (no loopback!)
 echo "STAGE_BEGIN_P5_UART1"
 sysbus.mculink_vcom Inject "p5ctl uart1 peer"
 emulation RunFor "0.4"
 echo "UART0_PEER_BYTES"
 sysbus.uart0Peer EchoedBytes
+echo "UART0_HW_BAUD"
+sysbus.lpuart0 ReadDoubleWord 0x10
 
-# 4. LPIT0 (/dev/timer1) 48 MHz hardware timer & independent LPTMR0 (/dev/timer0)
-echo "STAGE_BEGIN_P5_LPIT"
+# 4. Separated LPIT0 (/dev/timer1) stage
+echo "STAGE_BEGIN_P5_LPIT1"
 sysbus.mculink_vcom Inject "timer -d /dev/timer1"
 emulation RunFor "0.5"
+
+# 5. Separated LPTMR0 (/dev/timer0) stage
+echo "STAGE_BEGIN_P5_LPTMR0"
 sysbus.mculink_vcom Inject "timer -d /dev/timer0"
 emulation RunFor "0.5"
 
-# 5. RTC (/dev/rtc0) set, tick, cancel, IRQ 32 alarm, and WDOG0-reset retention!
+# 6. Simultaneous concurrent timer0 + timer1 coexistence (M-05)
+echo "STAGE_BEGIN_P5_TIMERS_COEX"
+sysbus.mculink_vcom Inject "p5ctl timers"
+emulation RunFor "0.7"
+
+# 7. RTC (/dev/rtc0): cold set=0 check, set, 32.768 kHz TPR progression, cancel, IRQ 32 alarm
 echo "STAGE_BEGIN_P5_RTC"
+sysbus.mculink_vcom Inject "p5ctl rtc get"
+emulation RunFor "0.1"
 sysbus.mculink_vcom Inject "p5ctl rtc set 1767225600"
 emulation RunFor "0.15"
+echo "RTC_TPR_BEFORE"
+sysbus.rtc0 ReadDoubleWord 0x04
+emulation RunFor "0.25"
+echo "RTC_TPR_AFTER"
+sysbus.rtc0 ReadDoubleWord 0x04
 sysbus.mculink_vcom Inject "p5ctl rtc alarm 2"
 emulation RunFor "2.5"
 sysbus.mculink_vcom Inject "p5ctl rtc get"
 emulation RunFor "0.15"
 
-# 6. Trigger real WDOG0 reset & verify RTC retains TSR >= 1767225602 across reboot!
+# 8. M-03 boundary-crossing alarm regression: simulate TSR reaching TAR as TAR
+#    latches (TAF=0) and verify driver delivers alarm immediately (wait_ms=0)!
+echo "STAGE_BEGIN_P5_RTC_BOUNDARY"
+sysbus.rtc0 ForceBoundaryAdvanceOnNextTar true
+sysbus.mculink_vcom Inject "p5ctl rtc alarm_only 1"
+emulation RunFor "0.2"
+
+# 9. Low-epoch (500) VBAT hardware validity (set=1) retention across REAL WDOG0 reset (m-04, m-06)
 echo "STAGE_BEGIN_P5_RTC_RETENTION"
+echo "WDOG_RESETS_BEFORE"
+sysbus.wdog0 ResetCount
+sysbus.mculink_vcom Inject "p5ctl rtc set 500"
+emulation RunFor "0.15"
 sysbus.mculink_vcom Inject "wdogctl expire 200"
-emulation RunFor "1.0"
+emulation RunFor "1.2"
+echo "WDOG_RESETS_AFTER"
+sysbus.wdog0 ResetCount
 sysbus.mculink_vcom Inject "p5ctl rtc get"
 emulation RunFor "0.15"
 
@@ -106,6 +149,26 @@ def vcom_text(chunk: str) -> str:
 def parse_int(chunk: str, marker: str) -> int:
     m = re.search(rf"(?m)^{marker}\s*$.*?^\s*(0x[0-9a-fA-F]+|\d+)\s*$", chunk, re.M | re.S)
     return int(m.group(1), 0) if m else -1
+
+
+def check_single_timer_stage(stage_text: str) -> bool:
+    """Validate an individual `timer -d /dev/timerX` run AFTER `Start the timer`."""
+    m = re.search(r"Start the timer(.*?)Stop the timer", stage_text, re.S)
+    if not m or "Finished" not in stage_text:
+        return False
+    active_block = m.group(1)
+    rows = re.findall(
+        r"flags:\s*([0-9a-fA-F]+)\s+timeout:\s*(\d+)\s+timeleft:\s*(\d+)\s+nsignals:\s*(\d+)",
+        active_block,
+    )
+    if not rows:
+        return False
+    sigs = [int(r[3]) for r in rows]
+    all_active = all(int(r[0], 16) == 3 for r in rows)
+    mid_seen = any(0 < int(r[2]) < int(r[1]) for r in rows)
+    # Must show monotonic progression from 0 through >= 3 strictly inside active window
+    monotonic = all(sigs[i] <= sigs[i + 1] for i in range(len(sigs) - 1))
+    return all_active and mid_seen and monotonic and (sigs[0] <= 1) and (sigs[-1] >= 3)
 
 
 def main() -> int:
@@ -136,23 +199,39 @@ def main() -> int:
     st_crc = vcom_text(extract_stage(out, "P5_CRC"))
     st_uart_raw = extract_stage(out, "P5_UART1")
     st_uart = vcom_text(st_uart_raw)
-    st_lpit = vcom_text(extract_stage(out, "P5_LPIT"))
-    st_rtc = vcom_text(extract_stage(out, "P5_RTC"))
-    st_ret = vcom_text(extract_stage(out, "P5_RTC_RETENTION"))
+    st_lpit1 = vcom_text(extract_stage(out, "P5_LPIT1"))
+    st_lptmr0 = vcom_text(extract_stage(out, "P5_LPTMR0"))
+    st_coex = vcom_text(extract_stage(out, "P5_TIMERS_COEX"))
+    st_rtc_raw = extract_stage(out, "P5_RTC")
+    st_rtc = vcom_text(st_rtc_raw)
+    st_bnd = vcom_text(extract_stage(out, "P5_RTC_BOUNDARY"))
+    st_ret_raw = extract_stage(out, "P5_RTC_RETENTION")
+    st_ret = vcom_text(st_ret_raw)
 
     pcr16 = parse_int(st_devs_raw, "PORTA_PCR16")
     pcr17 = parse_int(st_devs_raw, "PORTA_PCR17")
     uart_peer_bytes = parse_int(st_uart_raw, "UART0_PEER_BYTES")
+    uart_hw_baud = parse_int(st_uart_raw, "UART0_HW_BAUD")
+    tpr_before = parse_int(st_rtc_raw, "RTC_TPR_BEFORE")
+    tpr_after = parse_int(st_rtc_raw, "RTC_TPR_AFTER")
+    wdog_before = parse_int(st_ret_raw, "WDOG_RESETS_BEFORE")
+    wdog_after = parse_int(st_ret_raw, "WDOG_RESETS_AFTER")
 
-    m_ep1 = re.search(r"rtc0 epoch=(\d+)", st_rtc)
-    ep1 = int(m_ep1.group(1)) if m_ep1 else 0
-    m_ep2 = re.search(r"rtc0 epoch=(\d+)", st_ret)
+    m_ep1 = re.findall(r"rtc0 epoch=(\d+).*set=(\d+)", st_rtc)
+    cold_set = int(m_ep1[0][1]) if len(m_ep1) >= 2 else -1
+    ep1 = int(m_ep1[-1][0]) if m_ep1 else 0
+    set1 = int(m_ep1[-1][1]) if m_ep1 else 0
+
+    m_ep2 = re.search(r"rtc0 epoch=(\d+).*set=(\d+)", st_ret)
     ep2 = int(m_ep2.group(1)) if m_ep2 else 0
+    set2 = int(m_ep2.group(2)) if m_ep2 else 0
 
-    # Verify both timer1 (LPIT0) and timer0 (LPTMR0) fired >= 3 signals and Finished
-    finished_cnt = st_lpit.count("Finished")
-    nsig_hits = [int(x) for x in re.findall(r"nsignals:\s*(\d+)", st_lpit)]
-    both_timers_ok = (finished_cnt == 2) and (nsig_hits.count(3) >= 2)
+    lpit1_ok = check_single_timer_stage(st_lpit1)
+    lptmr0_ok = check_single_timer_stage(st_lptmr0)
+    coex_ok = (
+        ("p5ctl timers OK: simultaneous" in st_coex) and
+        ("p5ctl timers SUMMARY: failed=0" in st_coex)
+    )
 
     checks = [
         ("Renode exited cleanly (rc == 0)", proc.returncode == 0),
@@ -167,22 +246,32 @@ def main() -> int:
          ("empty CRC32=0x00000000" in st_crc) and
          ("invalid mode rejected EINVAL" in st_crc) and
          ("p5ctl crc SUMMARY: failed=0" in st_crc)),
-        ("LPUART0 (/dev/ttyS1): termios 115200 raw + exact 47B external-peer echo (no loopback)",
-         ("termios 115200 raw configured" in st_uart) and
+        ("LPUART0 (/dev/ttyS1): negative controls (2.6M/PARENB/CS7 EINVAL), genuine 921600<->115200 HW BAUD (0x19000004->0x10000031) + 47B peer echo",
+         ("baud=2600000 rejected EINVAL (hw unchanged)" in st_uart) and
+         ("PARENB rejected EINVAL (hw unchanged)" in st_uart) and
+         ("CS7 rejected EINVAL (hw unchanged)" in st_uart) and
+         ("termios 921600 raw reconfigured hw_baud=0x19000004" in st_uart) and
+         ("termios 115200 raw configured hw_baud=0x10000031" in st_uart) and
+         (uart_hw_baud == 0x10000031) and
          ("mode=peer echoed 47/47 bytes exact" in st_uart) and
          ("p5ctl uart1 SUMMARY: mode=peer failed=0" in st_uart) and
          (uart_peer_bytes == 47)),
-        ("LPIT0 (/dev/timer1 @ 48 MHz, IRQ 36) & LPTMR0 (/dev/timer0, IRQ 34) both fire >= 3 interrupts independently",
-         both_timers_ok),
-        ("RTC (/dev/rtc0): set epoch, reltime=0 EINVAL, cancel alarm & IRQ 32 relative alarm fired=1",
+        ("LPIT0 (/dev/timer1) & LPTMR0 (/dev/timer0): separated post-start active countdown + simultaneous coexistence (`p5ctl timers`)",
+         lpit1_ok and lptmr0_ok and coex_ok),
+        ("RTC (/dev/rtc0): cold set=0, 32.768 kHz TPR progression, set, reltime=0 EINVAL, cancel & IRQ 32 alarm fired=1",
+         (cold_set == 0) and
+         (tpr_before >= 0 and tpr_after >= 0 and tpr_before != tpr_after) and
          ("p5ctl rtc set OK epoch=1767225600" in st_rtc) and
          ("reltime=0 rejected EINVAL" in st_rtc) and
          ("cancel succeeded" in st_rtc) and
          ("fired=1" in st_rtc) and
          ("p5ctl rtc alarm SUMMARY: failed=0" in st_rtc) and
-         (ep1 >= 1767225602)),
-        ("RTC VBAT retention across real WDOG0 reset: TSR preserved monotonically after reboot",
-         ("NuttShell (NSH)" in st_ret) and (ep2 >= ep1) and (ep2 >= 1767225602)),
+         (ep1 >= 1767225602) and (set1 == 1)),
+        ("RTC M-03 boundary-crossing regression: TSR reaching TAR during TAR write fires immediately (fired=1 wait_ms=0)",
+         ("fired=1 wait_ms=0" in st_bnd) and ("p5ctl rtc alarm SUMMARY: failed=0" in st_bnd)),
+        ("RTC low-epoch (500) VBAT hardware validity (set=1) retention across attributed WDOG0 reset (ResetCount 0 -> 1)",
+         (wdog_before == 0) and (wdog_after == 1) and
+         ("NuttShell (NSH)" in st_ret) and (500 <= ep2 <= 520) and (set2 == 1)),
     ]
 
     print("\n=== PHASE 5 VERIFICATION SUMMARY ===")
@@ -195,7 +284,9 @@ def main() -> int:
     if failed:
         print(f"\nFAILED: {failed}/{len(checks)} checks failed "
               f"(pcr16={pcr16:#x} pcr17={pcr17:#x} uart_bytes={uart_peer_bytes} "
-              f"fin={finished_cnt} ep1={ep1} ep2={ep2})")
+              f"baud={uart_hw_baud:#x} lpit1={lpit1_ok} lptmr0={lptmr0_ok} coex={coex_ok} "
+              f"tpr={tpr_before}->{tpr_after} ep1={ep1}/s={set1} ep2={ep2}/s={set2} "
+              f"wdog={wdog_before}->{wdog_after})")
         return 1
 
     print(f"\nALL {len(checks)}/{len(checks)} PHASE 5 CHECKS PASSED!")

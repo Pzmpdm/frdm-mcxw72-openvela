@@ -767,7 +767,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "hardware_verify",
-        "description": "Run non-destructive real-hardware verification (scripts/verify_hardware_mcxw72.py) over MCU-Link VCOM (requires --enable-hardware; rejects ambiguous ports).",
+        "description": "Run non-destructive real-hardware verification (scripts/verify_hardware_mcxw72.py) over MCU-Link VCOM (preserves /dev/mtd0, NBU, and retained RTC state/alarms; requires --enable-hardware; rejects ambiguous ports).",
         "inputSchema": {
             "type": "object",
             "properties": {

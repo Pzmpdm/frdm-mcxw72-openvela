@@ -6,10 +6,12 @@ using Antmicro.Renode.Time;
 
 namespace Antmicro.Renode.Peripherals.Timers
 {
-    // Hardware-accurate NXP MCXW727C 32.768 kHz RTC peripheral model (PERI_RTC.h).
-    // Supports TSR (1 Hz), TPR, TAR alarm (AlarmIRQ -> nvic@32), CR (SWR),
-    // SR (TIF/TOF/TAF/TCE), LR, IER (TAIE/TSIE), and preserves TSR across
-    // soft/WDOG resets when TCE is enabled (VBAT retention semantics).
+    // NXP MCXW727C 32.768 kHz RTC peripheral model (PERI_RTC.h).
+    // Uses a 32,768 Hz LimitTimer (limit=32768) so TPR exposes live 15-bit
+    // sub-second prescaler progression (0..32767), TSR increments at 1 Hz,
+    // TAR triggers AlarmIRQ (nvic@32), SecondsIRQ (nvic@33) pulses on each
+    // 1 Hz tick when TSIE is enabled, and TSR/TCE are retained across
+    // warm/WDOG resets (VBAT domain semantics).
     public class NXP_RTC : BasicDoubleWordPeripheral, IKnownSize
     {
         public NXP_RTC(IMachine machine) : base(machine)
@@ -17,21 +19,20 @@ namespace Antmicro.Renode.Peripherals.Timers
             AlarmIRQ = new GPIO();
             SecondsIRQ = new GPIO();
 
-            secTimer = new LimitTimer(
+            prescalerTimer = new LimitTimer(
                 machine.ClockSource,
-                1,
+                32768,
                 this,
-                "nxp_rtc_1hz",
-                limit: 1,
+                "nxp_rtc_32k",
+                limit: 32768,
                 direction: Direction.Ascending,
                 enabled: false,
                 eventEnabled: true,
                 workMode: WorkMode.Periodic);
-            secTimer.LimitReached += OnSecondTick;
+            prescalerTimer.LimitReached += OnSecondTick;
 
             // Cold power-on defaults (TIF=1, TCE=0)
             tsr = 0u;
-            tpr = 0u;
             tar = 0u;
             tcr = 0u;
             cr = 0u;
@@ -41,6 +42,7 @@ namespace Antmicro.Renode.Peripherals.Timers
             tof = false;
             taf = false;
             tce = false;
+            ForceBoundaryAdvanceOnNextTar = false;
 
             DefineRegisters();
         }
@@ -49,22 +51,28 @@ namespace Antmicro.Renode.Peripherals.Timers
         public GPIO SecondsIRQ { get; }
         public long Size => 0x1000;
         public uint Seconds => tsr;
+        public uint Prescaler => (uint)(prescalerTimer.Value & 0x7FFFu);
         public bool IsEnabled => tce;
+
+        // Deterministic fault-injection hook for M-03 boundary-race testing:
+        // when true, the next non-zero TAR write advances TSR to TAR immediately
+        // as TAR latches (leaving TAF=0), reproducing an async 32.768 kHz tick
+        // crossing right before TAR write completes.
+        public bool ForceBoundaryAdvanceOnNextTar { get; set; }
 
         public override void Reset()
         {
-            // VBAT-domain RTC retains TSR and TCE across warm/WDOG resets!
-            // Clear interrupt enables cleanly while keeping running time.
+            // VBAT-domain RTC retains TSR, prescaler progress, and TCE across
+            // warm/WDOG resets while clearing interrupt enables.
             ier = 0u;
             taf = false;
-            secTimer.Enabled = tce;
+            prescalerTimer.Enabled = tce;
             UpdateInterrupts();
         }
 
         private void SoftwareReset()
         {
             tsr = 0u;
-            tpr = 0u;
             tar = 0u;
             tcr = 0u;
             ier = 0u;
@@ -72,7 +80,8 @@ namespace Antmicro.Renode.Peripherals.Timers
             tof = false;
             taf = false;
             tce = false;
-            secTimer.Enabled = false;
+            prescalerTimer.Enabled = false;
+            prescalerTimer.Value = 0;
             UpdateInterrupts();
         }
 
@@ -92,14 +101,20 @@ namespace Antmicro.Renode.Peripherals.Timers
                 taf = true;
             }
             UpdateInterrupts();
+            if ((ier & (1u << 4)) != 0u)
+            {
+                SecondsIRQ.Blink();
+            }
         }
 
         private void UpdateInterrupts()
         {
             bool taie = (ier & (1u << 2)) != 0u;
-            bool tsie = (ier & (1u << 4)) != 0u;
             AlarmIRQ.Set(taf && taie);
-            SecondsIRQ.Set(tsie && tce);
+            if ((ier & (1u << 4)) == 0u || !tce)
+            {
+                SecondsIRQ.Unset();
+            }
         }
 
         private void DefineRegisters()
@@ -119,12 +134,12 @@ namespace Antmicro.Renode.Peripherals.Timers
 
             Registers.TPR.Define(this)
                 .WithValueField(0, 32, name: "TPR",
-                    valueProviderCallback: _ => tpr,
+                    valueProviderCallback: _ => (uint)(prescalerTimer.Value & 0x7FFFu),
                     writeCallback: (_, val) =>
                     {
                         if (!tce)
                         {
-                            tpr = (uint)val & 0xFFFFu;
+                            prescalerTimer.Value = (uint)val & 0x7FFFu;
                         }
                     });
 
@@ -136,6 +151,14 @@ namespace Antmicro.Renode.Peripherals.Timers
                         tar = (uint)val;
                         // Writing TAR clears TAF per NXP RTC RM
                         taf = false;
+                        if (ForceBoundaryAdvanceOnNextTar && tar != 0u && tce)
+                        {
+                            ForceBoundaryAdvanceOnNextTar = false;
+                            if (tsr < tar)
+                            {
+                                tsr = tar;
+                            }
+                        }
                         UpdateInterrupts();
                     });
 
@@ -171,7 +194,7 @@ namespace Antmicro.Renode.Peripherals.Timers
                     writeCallback: (_, val) =>
                     {
                         tce = ((uint)val & (1u << 4)) != 0u;
-                        secTimer.Enabled = tce;
+                        prescalerTimer.Enabled = tce;
                         UpdateInterrupts();
                     });
 
@@ -190,9 +213,8 @@ namespace Antmicro.Renode.Peripherals.Timers
                     });
         }
 
-        private readonly LimitTimer secTimer;
+        private readonly LimitTimer prescalerTimer;
         private uint tsr;
-        private uint tpr;
         private uint tar;
         private uint tcr;
         private uint cr;

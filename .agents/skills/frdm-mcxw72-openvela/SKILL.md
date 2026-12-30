@@ -23,7 +23,7 @@ Out-of-tree **openvela (Apache NuttX)** port for **NXP FRDM-MCXW72** (`MCXW727CM
 
 - **Real-silicon bring-up bugs, register traps & SocketCAN/NuttX pitfalls**: read [references/silicon-errata-and-debug.md](references/silicon-errata-and-debug.md).
 - **Board pinout, memory map, clocks, IRQs & probe parameters**: read [references/hardware-map.md](references/hardware-map.md).
-- **Build, Renode 6-suite verification (`82/82`), real-hardware test (`18/18`) & `frdm-mcxw72` MCP tools**: read [references/verification-and-mcp.md](references/verification-and-mcp.md).
+- **Build, Renode 6-suite verification (`83/83`), real-hardware test (`18/18`) & `frdm-mcxw72` MCP tools**: read [references/verification-and-mcp.md](references/verification-and-mcp.md).
 
 ## Standard Engineering Workflow
 

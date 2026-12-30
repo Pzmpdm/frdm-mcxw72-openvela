@@ -3,15 +3,22 @@
 
 Connects to the board's MCU-Link VCOM serial console (115200 8N1) and verifies:
   1. NSH prompt & uname -a (frdm-mcxw72)
-  2. All /dev nodes (mtd0, timer0, userleds, buttons, i2c1, uorb/*)
+  2. All /dev nodes (mtd0, timer0, timer1, pwm0, watchdog0, rtc0, ttyS1, userleds, buttons, i2c1, uorb/*)
   3. LPI2C1 100 kHz scan detecting real FXLS8964AF @ 0x19
   4. uORB sensor_accel0 (real gravity magnitude ~9.8 m/s^2) and sensor_light0 (LPADC0)
-  5. LPTMR0 32.768 kHz hardware timer (/dev/timer0) interrupt callbacks & Finished
-  6. FlexCAN0 SocketCAN can0 lifecycle (UP -> DOWN -> UP via ifup/ifdown/ifconfig)
-  7. Free heap > 180 KB
-  8. 5-second continuous stability (no WDOG0 reset, monotonic uptime)
+  5. LPTMR0 (/dev/timer0) & LPIT0 (/dev/timer1) separated post-start active interrupts + simultaneous coexistence
+  6. FlexCAN0 SocketCAN can0 lifecycle + 4-rate bitrate ioctl
+  7. TPM0 3-channel RGB PWM (/dev/pwm0) + D13/D14 concurrency race
+  8. WDOG0 hardware watchdog (/dev/watchdog0) keepalive & clean stop
+  9. CRC0 hardware CRC-32/CRC-16 engine + 256B binary cross-check
+ 10. LPUART0 (/dev/ttyS1) negative controls, genuine 921600<->115200 HW BAUD reconfig & 47B hardware loopback
+ 11. RTC (/dev/rtc0) NON-DESTRUCTIVE monotonic tick check by default (preserves VBAT time & any active alarm!);
+     pass explicit `--test-rtc-write` to additionally test RTC_SET_TIME + IRQ 32 alarm with unconditional
+     elapsed-time restoration of the original epoch in a try/finally block.
+ 12. Free heap > 180 KB & continuous stability (no WDOG0 reset, monotonic uptime)
 
-Non-destructive: NEVER formats /dev/mtd0 and NEVER touches NBU flash @ 0x48800000.
+Non-destructive by default: NEVER formats /dev/mtd0, NEVER overwrites RTC state/alarms
+(unless `--test-rtc-write` is passed), and NEVER touches NBU flash @ 0x48800000.
 """
 
 import argparse
@@ -57,11 +64,35 @@ def parse_proc_uptime_seconds(text: str) -> float:
     return float(m.group(1))
 
 
+def check_single_timer_output(out: str) -> tuple[bool, int]:
+    """Validate `timer -d /dev/timerX` strictly AFTER `Start the timer`."""
+    m = re.search(r"Start the timer(.*?)Stop the timer", out, re.S)
+    if not m or "Finished" not in out:
+        return False, 0
+    rows = re.findall(
+        r"flags:\s*([0-9a-fA-F]+)\s+timeout:\s*(\d+)\s+timeleft:\s*(\d+)\s+nsignals:\s*(\d+)",
+        m.group(1),
+    )
+    if not rows:
+        return False, 0
+    sigs = [int(r[3]) for r in rows]
+    all_active = all(int(r[0], 16) == 3 for r in rows)
+    mid_seen = any(0 < int(r[2]) < int(r[1]) for r in rows)
+    monotonic = all(sigs[i] <= sigs[i + 1] for i in range(len(sigs) - 1))
+    ok = all_active and mid_seen and monotonic and (sigs[0] <= 1) and (sigs[-1] >= 3)
+    return ok, sigs[-1]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="FRDM-MCXW72 real-hardware verification")
     ap.add_argument("--port", default=find_default_port(), help="VCOM serial port")
     ap.add_argument("--baud", type=int, default=115200, help="Baud rate (default 115200)")
     ap.add_argument("--log", type=Path, default=None, help="Optional path to save raw transcript")
+    ap.add_argument(
+        "--test-rtc-write",
+        action="store_true",
+        help="Opt-in destructive RTC set/alarm test (saves & restores original epoch with elapsed-time compensation)",
+    )
     args = ap.parse_args()
 
     if not args.port:
@@ -74,6 +105,11 @@ def main() -> int:
         out = send_cmd(ser, cmd, wait_s)
         transcript.append(f"### CMD: {cmd}\n{out.strip()}\n")
         return out
+
+    out_rtc_set = ""
+    out_rtc_alarm = ""
+    out_rtc_after = ""
+    out_rtc_restore = ""
 
     with serial.Serial(args.port, args.baud, timeout=0.2) as ser:
         # Wake prompt cleanly
@@ -89,7 +125,7 @@ def main() -> int:
         out_i2c = run("i2c dev -b 1 0x18 0x1a", 0.8)
         out_accel = run("uorb_listener -n 1 sensor_accel0", 1.2)
         out_light = run("uorb_listener -n 1 sensor_light0", 1.2)
-        out_timer = run("timer -d /dev/timer0", 1.5)
+        out_timer0 = run("timer -d /dev/timer0", 1.5)
         out_can_up1 = run("ifup can0", 0.6)
         out_if_up1 = run("ifconfig", 0.6)
         out_can_get0 = run("canctl get", 0.5)
@@ -122,15 +158,30 @@ def main() -> int:
         # Observe > 2x timeout (3.2 s) after STOP to prove zero unintended reset
         time.sleep(3.2)
         out_p5_crc = run("p5ctl crc test", 0.8)
-        out_p5_uart1 = run("p5ctl uart1 loopback", 1.0)
-        out_p5_lpit = run("timer -d /dev/timer1", 1.5)
-        out_p5_rtc_set = run("p5ctl rtc set 1767225600", 0.5)
-        out_p5_rtc_alarm = run("p5ctl rtc alarm 2", 3.5)
-        out_p5_rtc_get = run("p5ctl rtc get", 0.5)
-        out_free = run("free", 0.6)
+        out_p5_uart1 = run("p5ctl uart1 loopback", 1.2)
+        out_p5_lpit1 = run("timer -d /dev/timer1", 1.5)
+        out_p5_timers = run("p5ctl timers", 1.5)
 
-        # Wait so total elapsed between /proc/uptime samples is >= 5s (verifies WDOG0 disabled)
-        time.sleep(1.5)
+        # Non-destructive RTC monotonic check (preserves retained VBAT time & active alarms)
+        out_rtc_t1 = run("p5ctl rtc get", 0.5)
+        t_rtc_start = time.monotonic()
+        m_orig = re.search(r"rtc0 epoch=(\d+)", out_rtc_t1)
+        orig_epoch = int(m_orig.group(1)) if m_orig else 0
+        time.sleep(1.3)
+        out_rtc_t2 = run("p5ctl rtc get", 0.5)
+
+        if args.test_rtc_write:
+            try:
+                out_rtc_set = run("p5ctl rtc set 1767225600", 0.5)
+                out_rtc_alarm = run("p5ctl rtc alarm 2", 3.5)
+                out_rtc_after = run("p5ctl rtc get", 0.5)
+            finally:
+                if orig_epoch > 0:
+                    restored = orig_epoch + max(1, int(round(time.monotonic() - t_rtc_start)))
+                    out_rtc_restore = run(f"p5ctl rtc set {restored}", 0.5)
+
+        out_free = run("free", 0.6)
+        time.sleep(1.0)
         out_up2 = run("cat /proc/uptime", 0.5)
 
     raw_log = "\n".join(transcript)
@@ -154,9 +205,34 @@ def main() -> int:
     m_light = re.search(r"light:([+-]?\d+\.\d+)", out_light)
     light_ok = (m_light is not None) and (float(m_light.group(1)) >= 0.0) and ("received Message:1/1" in out_light)
 
-    timer_samples = re.findall(r"timeleft:\s*(\d+)\s+nsignals:\s*(\d+)", out_timer)
-    max_signals = max((int(ns) for _, ns in timer_samples), default=0)
-    timer_ok = ("Finished" in out_timer) and (max_signals >= 3)
+    timer0_ok, timer0_sigs = check_single_timer_output(out_timer0)
+    timer1_ok, timer1_sigs = check_single_timer_output(out_p5_lpit1)
+    timers_coex_ok = (
+        ("p5ctl timers OK: simultaneous" in out_p5_timers) and
+        ("p5ctl timers SUMMARY: failed=0" in out_p5_timers)
+    )
+
+    m_r1 = re.search(r"rtc0 epoch=(\d+).*set=(\d+)", out_rtc_t1)
+    m_r2 = re.search(r"rtc0 epoch=(\d+).*set=(\d+)", out_rtc_t2)
+    r_ep1 = int(m_r1.group(1)) if m_r1 else -1
+    r_set1 = int(m_r1.group(2)) if m_r1 else -1
+    r_ep2 = int(m_r2.group(1)) if m_r2 else -1
+    r_set2 = int(m_r2.group(2)) if m_r2 else -1
+    # If RTC was previously set (set=1), verify monotonic ticking; if cold
+    # uninitialized (set=0), verify non-destructive read without mutating VBAT.
+    rtc_ok = ((r_set1 == 1 and r_set2 == 1 and r_ep2 >= r_ep1 + 1) or
+              (r_set1 == 0 and r_set2 == 0 and r_ep1 == 0 and r_ep2 == 0))
+    if args.test_rtc_write:
+        rtc_ok = (
+            rtc_ok and
+            ("p5ctl rtc set OK epoch=1767225600" in out_rtc_set) and
+            ("reltime=0 rejected EINVAL" in out_rtc_alarm) and
+            ("cancel succeeded" in out_rtc_alarm) and
+            ("fired=1" in out_rtc_alarm) and
+            ("p5ctl rtc alarm SUMMARY: failed=0" in out_rtc_alarm) and
+            bool(re.search(r"rtc0 epoch=176722560[2-9]", out_rtc_after)) and
+            ("p5ctl rtc set OK epoch=" in out_rtc_restore)
+        )
 
     m_free = re.search(r"\b(\d+)\s+(\d+)\s+(\d+)\s+\d+\s+\d+\s+\d+\s+\d+\s+Umem", out_free)
     free_bytes = int(m_free.group(3)) if m_free else 0
@@ -177,7 +253,7 @@ def main() -> int:
          bool(re.search(r"(?m)^10:.*\b19\b", out_i2c))),
         (f"uORB sensor_accel0 valid 1g vector (|a|={accel_mag:.2f} m/s^2)", accel_ok),
         ("uORB sensor_light0 valid LPADC0 lux reading", light_ok),
-        (f"LPTMR0 /dev/timer0 interrupts fired (nsignals={max_signals}, Finished)", timer_ok),
+        (f"LPTMR0 /dev/timer0 post-start active countdown & interrupts (nsignals={timer0_sigs}, Finished)", timer0_ok),
         ("FlexCAN0 can0 UP -> DOWN -> UP lifecycle",
          ("ifup can0...OK" in out_can_up1) and
          bool(re.search(r"can0.*(?:UP|RUNNING)\s+mtu\s+16", out_if_up1)) and
@@ -222,18 +298,18 @@ def main() -> int:
          ("CRC16-CCITT KAT=0x29b1" in out_p5_crc) and
          ("CRC16-MODBUS KAT=0x4b37" in out_p5_crc) and
          ("p5ctl crc SUMMARY: failed=0" in out_p5_crc)),
-        ("LPUART0 Phase 5 /dev/ttyS1 (termios 115200 + 47B hardware loopback exact echo)",
-         ("termios 115200 raw configured" in out_p5_uart1) and
+        ("LPUART0 Phase 5 /dev/ttyS1 (neg controls + genuine 921600<->115200 HW BAUD + 47B hardware loopback)",
+         ("baud=2600000 rejected EINVAL (hw unchanged)" in out_p5_uart1) and
+         ("PARENB rejected EINVAL (hw unchanged)" in out_p5_uart1) and
+         ("CS7 rejected EINVAL (hw unchanged)" in out_p5_uart1) and
+         ("termios 921600 raw reconfigured hw_baud=0x19000004" in out_p5_uart1) and
+         ("termios 115200 raw configured hw_baud=0x10000031" in out_p5_uart1) and
          ("mode=loopback echoed 47/47 bytes exact" in out_p5_uart1) and
          ("p5ctl uart1 SUMMARY: mode=loopback failed=0" in out_p5_uart1)),
-        ("LPIT0 Phase 5 /dev/timer1 (48 MHz IRQ 36 periodic interrupts >= 3 & Finished)",
-         ("Finished" in out_p5_lpit) and
-         (max((int(ns) for _, ns in re.findall(r"timeleft:\s*(\d+)\s+nsignals:\s*(\d+)", out_p5_lpit)), default=0) >= 3)),
-        ("RTC Phase 5 /dev/rtc0 (32.768 kHz set/tick + reltime=0 EINVAL + cancel + IRQ 32 alarm fired=1)",
-         ("p5ctl rtc set OK epoch=1767225600" in out_p5_rtc_set) and
-         ("fired=1" in out_p5_rtc_alarm) and
-         ("p5ctl rtc alarm SUMMARY: failed=0" in out_p5_rtc_alarm) and
-         bool(re.search(r"rtc0 epoch=176722560[2-9]", out_p5_rtc_get))),
+        (f"LPIT0 Phase 5 /dev/timer1 post-start active countdown & simultaneous timer0+timer1 coexistence (nsignals={timer1_sigs})",
+         timer1_ok and timers_coex_ok),
+        (f"RTC Phase 5 /dev/rtc0 ({'opt-in set/alarm+restore' if args.test_rtc_write else 'non-destructive monotonic tick'} {r_ep1}->{r_ep2})",
+         rtc_ok),
         (f"Heap healthy (free={free_bytes} B > 180000 B)", free_bytes > 180000),
         (f"No WDOG0 reset (monotonic /proc/uptime {t1:.2f}s -> {t2:.2f}s, delta={uptime_delta:.2f}s >= 5.0s)",
          (uptime_delta >= 5.0) and (t2 > t1) and no_boot_banner),

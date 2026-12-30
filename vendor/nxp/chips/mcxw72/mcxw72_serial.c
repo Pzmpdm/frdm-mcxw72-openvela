@@ -29,6 +29,7 @@
 #include "mcxw72_serial.h"
 
 #define MCXW72_LPUART_CLK_HZ        96000000u
+#define MCXW72_LPUART_MAX_ERR_PPM   25000u   /* <= 2.5% maximum baud error */
 #define MCXW72_LPUART_CTRL_RSRC     (1u << 5)
 #define MCXW72_LPUART_CTRL_LOOPS    (1u << 7)
 
@@ -146,10 +147,75 @@ static uart_dev_t g_lpuart0_dev =
 };
 #endif
 
-static void mcxw72_lpuart_configure(uintptr_t base, uint32_t baud,
-                                    bool loopback)
+/* Compute optimal NXP LPUART OSR (4..31, i.e., 5x..32x) and SBR (1..8191)
+ * for MCXW72_LPUART_CLK_HZ (96 MHz), enforcing <= 2.5% baud error.
+ * Returns OK and fills *out_baud_reg, or -EINVAL if unachievable.
+ */
+
+static int mcxw72_lpuart_calc_baud(uint32_t baud, uint32_t *out_baud_reg)
 {
-  uint32_t sbr;
+  uint32_t best_osr = 0u;
+  uint32_t best_sbr = 0u;
+  uint64_t best_err_ppm = UINT64_MAX;
+  uint32_t osr;
+
+  if (baud < 1200u || baud > 3000000u || out_baud_reg == NULL)
+    {
+      return -EINVAL;
+    }
+
+  /* Search highest OSR first so ties prefer higher oversampling ratio */
+
+  for (osr = 31u; osr >= 3u; osr--)
+    {
+      uint64_t div = (uint64_t)(osr + 1u) * (uint64_t)baud;
+      uint64_t sbr = ((uint64_t)MCXW72_LPUART_CLK_HZ + (div / 2ull)) / div;
+      uint64_t actual;
+      uint64_t diff;
+      uint64_t err_ppm;
+
+      if (sbr < 1ull || sbr > (uint64_t)MCXW72_LPUART_BAUD_SBR_MASK)
+        {
+          continue;
+        }
+
+      actual = (uint64_t)MCXW72_LPUART_CLK_HZ / ((uint64_t)(osr + 1u) * sbr);
+      diff = (actual >= (uint64_t)baud) ? (actual - (uint64_t)baud)
+                                        : ((uint64_t)baud - actual);
+      err_ppm = (diff * 1000000ull) / (uint64_t)baud;
+
+      if (err_ppm < best_err_ppm)
+        {
+          best_err_ppm = err_ppm;
+          best_osr = osr;
+          best_sbr = (uint32_t)sbr;
+          if (err_ppm == 0ull)
+            {
+              break;
+            }
+        }
+    }
+
+  if (best_sbr == 0u || best_err_ppm > (uint64_t)MCXW72_LPUART_MAX_ERR_PPM)
+    {
+      return -EINVAL;
+    }
+
+  *out_baud_reg = MCXW72_LPUART_BAUD_OSR(best_osr) |
+                  (best_sbr & MCXW72_LPUART_BAUD_SBR_MASK);
+  if (best_osr <= 6u)
+    {
+      /* NXP LPUART RM: BOTHEDGE required when OSR is 3..6 (4x..7x) */
+
+      *out_baud_reg |= MCXW72_LPUART_BAUD_BOTHEDGE;
+    }
+
+  return OK;
+}
+
+static void mcxw72_lpuart_configure_raw(uintptr_t base, uint32_t baud_reg,
+                                        bool loopback)
+{
   uint32_t ctrl;
 
   /* Software reset LPUART */
@@ -157,24 +223,7 @@ static void mcxw72_lpuart_configure(uintptr_t base, uint32_t baud,
   putreg32(MCXW72_LPUART_GLOBAL_RST, base + MCXW72_LPUART_GLOBAL_OFF);
   putreg32(0u, base + MCXW72_LPUART_GLOBAL_OFF);
 
-  /* OSR = 15 (16x oversampling): SBR = round(clk / (16 * baud)) */
-
-  if (baud == 0u)
-    {
-      baud = 115200u;
-    }
-
-  sbr = (MCXW72_LPUART_CLK_HZ + (8u * baud)) / (16u * baud);
-  if (sbr == 0u)
-    {
-      sbr = 1u;
-    }
-  else if (sbr > MCXW72_LPUART_BAUD_SBR_MASK)
-    {
-      sbr = MCXW72_LPUART_BAUD_SBR_MASK;
-    }
-
-  putreg32(MCXW72_LPUART_BAUD_OSR(15u) | sbr, base + MCXW72_LPUART_BAUD_OFF);
+  putreg32(baud_reg, base + MCXW72_LPUART_BAUD_OFF);
   putreg32(MCXW72_LPUART_FIFO_TXFE | MCXW72_LPUART_FIFO_RXFE,
            base + MCXW72_LPUART_FIFO_OFF);
   putreg32(MCXW72_LPUART_STAT_ERR_MASK, base + MCXW72_LPUART_STAT_OFF);
@@ -188,6 +237,19 @@ static void mcxw72_lpuart_configure(uintptr_t base, uint32_t baud,
     }
 
   putreg32(ctrl, base + MCXW72_LPUART_CTRL_OFF);
+}
+
+static void mcxw72_lpuart_configure(uintptr_t base, uint32_t baud,
+                                    bool loopback)
+{
+  uint32_t baud_reg = 0u;
+
+  if (mcxw72_lpuart_calc_baud(baud, &baud_reg) != OK)
+    {
+      (void)mcxw72_lpuart_calc_baud(115200u, &baud_reg);
+    }
+
+  mcxw72_lpuart_configure_raw(base, baud_reg, loopback);
 }
 
 static int mcxw72_lpuart_interrupt(int irq, void *context, void *arg)
@@ -297,6 +359,7 @@ static int mcxw72_lpuart_ioctl(struct file *filep, int cmd,
         {
           struct termios *termiosp = (struct termios *)((uintptr_t)arg);
           speed_t baud;
+          uint32_t baud_reg = 0u;
           irqstate_t flags;
           uint32_t saved_ie;
           uint32_t tc_guard = 100000u;
@@ -320,21 +383,31 @@ static int mcxw72_lpuart_ioctl(struct file *filep, int cmd,
               baud = cfgetispeed(termiosp);
             }
 
-          if (baud < 1200u || baud > 3000000u)
+          /* Validate achievable OSR/SBR within <= 2.5% before touching HW */
+
+          if (mcxw72_lpuart_calc_baud((uint32_t)baud, &baud_reg) != OK)
             {
               return -EINVAL;
             }
 
           flags = up_irq_save();
           while (((getreg32(priv->base + MCXW72_LPUART_STAT_OFF) &
-                   MCXW72_LPUART_STAT_TC) == 0u) && --tc_guard > 0u)
+                   MCXW72_LPUART_STAT_TC) == 0u) && tc_guard > 0u)
             {
+              tc_guard--;
+            }
+
+          if ((getreg32(priv->base + MCXW72_LPUART_STAT_OFF) &
+               MCXW72_LPUART_STAT_TC) == 0u)
+            {
+              up_irq_restore(flags);
+              return -ETIMEDOUT;
             }
 
           saved_ie = getreg32(priv->base + MCXW72_LPUART_CTRL_OFF) &
                      (MCXW72_LPUART_CTRL_RIE | MCXW72_LPUART_CTRL_TIE);
           priv->baud = (uint32_t)baud;
-          mcxw72_lpuart_configure(priv->base, priv->baud, priv->loopback);
+          mcxw72_lpuart_configure_raw(priv->base, baud_reg, priv->loopback);
           modifyreg32(priv->base + MCXW72_LPUART_CTRL_OFF, 0u, saved_ie);
           up_irq_restore(flags);
           return OK;
@@ -433,22 +506,32 @@ static bool mcxw72_lpuart_txempty(struct uart_dev_s *dev)
 int mcxw72_lpuart0_set_loopback(bool enable)
 {
   irqstate_t flags = up_irq_save();
-  uint32_t ctrl;
+  uint32_t orig_ctrl;
   uint32_t saved_te_re;
+  uint32_t ctrl;
   uint32_t guard = 10000u;
 
   /* Per NXP LPUART RM, disable TE/RE before modifying LOOPS/RSRC */
 
-  ctrl = getreg32(MCXW72_LPUART0_BASE + MCXW72_LPUART_CTRL_OFF);
-  saved_te_re = ctrl & (MCXW72_LPUART_CTRL_TE | MCXW72_LPUART_CTRL_RE);
+  orig_ctrl = getreg32(MCXW72_LPUART0_BASE + MCXW72_LPUART_CTRL_OFF);
+  saved_te_re = orig_ctrl & (MCXW72_LPUART_CTRL_TE | MCXW72_LPUART_CTRL_RE);
   if (saved_te_re != 0u)
     {
-      putreg32(ctrl & ~saved_te_re,
+      putreg32(orig_ctrl & ~saved_te_re,
                MCXW72_LPUART0_BASE + MCXW72_LPUART_CTRL_OFF);
       while (((getreg32(MCXW72_LPUART0_BASE + MCXW72_LPUART_CTRL_OFF) &
                (MCXW72_LPUART_CTRL_TE | MCXW72_LPUART_CTRL_RE)) != 0u) &&
-             --guard > 0u)
+             guard > 0u)
         {
+          guard--;
+        }
+
+      if ((getreg32(MCXW72_LPUART0_BASE + MCXW72_LPUART_CTRL_OFF) &
+           (MCXW72_LPUART_CTRL_TE | MCXW72_LPUART_CTRL_RE)) != 0u)
+        {
+          putreg32(orig_ctrl, MCXW72_LPUART0_BASE + MCXW72_LPUART_CTRL_OFF);
+          up_irq_restore(flags);
+          return -ETIMEDOUT;
         }
     }
 
@@ -469,6 +552,11 @@ int mcxw72_lpuart0_set_loopback(bool enable)
 
   up_irq_restore(flags);
   return OK;
+}
+
+uint32_t mcxw72_lpuart0_get_baud_reg(void)
+{
+  return getreg32(MCXW72_LPUART0_BASE + MCXW72_LPUART_BAUD_OFF);
 }
 #endif
 

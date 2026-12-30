@@ -2,9 +2,10 @@
  * vendor/nxp/boards/mcxw72/frdm-mcxw72/src/mcxw72_p5ctl.c
  *
  * Out-of-tree NSH utility `p5ctl` for Phase 5 peripherals:
- *   p5ctl rtc get | set <epoch> | alarm <rel_sec>
+ *   p5ctl rtc get | set <epoch> | alarm <rel_sec> | alarm_only <rel_sec>
  *   p5ctl crc test
  *   p5ctl uart1 <peer|loopback>
+ *   p5ctl timers
  ****************************************************************************/
 
 #include <nuttx/config.h>
@@ -31,6 +32,9 @@
 #endif
 #ifdef CONFIG_MCXW72_LPUART0
 #  include "mcxw72_serial.h"
+#endif
+#if defined(CONFIG_MCXW72_LPTMR0) && defined(CONFIG_MCXW72_LPIT0)
+#  include <nuttx/timers/timer.h>
 #endif
 
 static bool parse_strict_u32(const char *s, uint32_t *out)
@@ -66,9 +70,10 @@ static bool parse_strict_u32(const char *s, uint32_t *out)
 static void print_usage(void)
 {
   printf("Usage:\n");
-  printf("  p5ctl rtc get | set <epoch_secs> | alarm <rel_secs>\n");
+  printf("  p5ctl rtc get | set <epoch_secs> | alarm <rel_secs> | alarm_only <rel_secs>\n");
   printf("  p5ctl crc test\n");
   printf("  p5ctl uart1 <peer|loopback>\n");
+  printf("  p5ctl timers\n");
 }
 
 #ifdef CONFIG_MCXW72_RTC
@@ -156,8 +161,10 @@ static int cmd_rtc(int argc, char *argv[])
       return 0;
     }
 
-  if (strcmp(argv[2], "alarm") == 0 && argc >= 4)
+  if ((strcmp(argv[2], "alarm") == 0 || strcmp(argv[2], "alarm_only") == 0) &&
+      argc >= 4)
     {
+      bool full_suite = (strcmp(argv[2], "alarm") == 0);
       uint32_t rel_u32 = 0u;
       struct rtc_setrelative_s req;
       struct sigaction act;
@@ -173,38 +180,45 @@ static int cmd_rtc(int argc, char *argv[])
           return 1;
         }
 
-      /* Negative control: reltime=0 must fail with EINVAL */
-
       memset(&req, 0, sizeof(req));
       req.id = 0;
-      req.reltime = 0;
       req.event.sigev_notify = SIGEV_SIGNAL;
       req.event.sigev_signo = SIGUSR1;
-      if (ioctl(fd, RTC_SET_RELATIVE, (unsigned long)&req) == 0 || errno != EINVAL)
+
+      if (full_suite)
         {
-          printf("p5ctl rtc alarm FAIL: reltime=0 not EINVAL\n");
-          failed++;
-        }
-      else
-        {
-          printf("p5ctl rtc alarm OK: reltime=0 rejected EINVAL\n");
+          /* Negative control: reltime=0 must fail with EINVAL */
+
+          req.reltime = 0;
+          if (ioctl(fd, RTC_SET_RELATIVE, (unsigned long)&req) == 0 ||
+              errno != EINVAL)
+            {
+              printf("p5ctl rtc alarm FAIL: reltime=0 not EINVAL\n");
+              failed++;
+            }
+          else
+            {
+              printf("p5ctl rtc alarm OK: reltime=0 rejected EINVAL\n");
+            }
+
+          /* Cancel test: arm 10s alarm then cancel immediately */
+
+          req.reltime = 10;
+          if (ioctl(fd, RTC_SET_RELATIVE, (unsigned long)&req) < 0 ||
+              ioctl(fd, RTC_CANCEL_ALARM, 0) < 0)
+            {
+              printf("p5ctl rtc alarm FAIL: cancel test errno=%d\n", errno);
+              failed++;
+            }
+          else
+            {
+              printf("p5ctl rtc alarm OK: cancel succeeded\n");
+            }
         }
 
-      /* Cancel test: arm 10s alarm then cancel immediately */
-
-      req.reltime = 10;
-      if (ioctl(fd, RTC_SET_RELATIVE, (unsigned long)&req) < 0 ||
-          ioctl(fd, RTC_CANCEL_ALARM, 0) < 0)
-        {
-          printf("p5ctl rtc alarm FAIL: cancel test errno=%d\n", errno);
-          failed++;
-        }
-      else
-        {
-          printf("p5ctl rtc alarm OK: cancel succeeded\n");
-        }
-
-      /* Real relative alarm wait */
+      /* Arm signal handler BEFORE RTC_SET_RELATIVE so boundary-immediate
+       * delivery (M-03) is captured deterministically.
+       */
 
       memset(&act, 0, sizeof(act));
       act.sa_handler = rtc_sig_handler;
@@ -324,8 +338,6 @@ static int cmd_crc_test(void)
       bin[i] = (uint8_t)((i * 37u + 13u) & 0xFFu);
     }
 
-  /* 1. IEEE CRC-32 KAT ("123456789" -> 0xCBF43926) */
-
   if (mcxw72_crc_compute(MCXW72_CRC32_IEEE, kat, 9u, &res) == 0 &&
       res == 0xCBF43926u)
     {
@@ -337,8 +349,6 @@ static int cmd_crc_test(void)
              (unsigned long)res);
       failed++;
     }
-
-  /* 2. CRC-16/CCITT-FALSE KAT ("123456789" -> 0x29B1) */
 
   if (mcxw72_crc_compute(MCXW72_CRC16_CCITT_FALSE, kat, 9u, &res) == 0 &&
       res == 0x29B1u)
@@ -352,8 +362,6 @@ static int cmd_crc_test(void)
       failed++;
     }
 
-  /* 3. CRC-16/MODBUS KAT ("123456789" -> 0x4B37) */
-
   if (mcxw72_crc_compute(MCXW72_CRC16_MODBUS, kat, 9u, &res) == 0 &&
       res == 0x4B37u)
     {
@@ -365,8 +373,6 @@ static int cmd_crc_test(void)
              (unsigned long)res);
       failed++;
     }
-
-  /* 4. 256-byte binary cross-check vs software reference across all 3 modes */
 
   exp = sw_crc32_ieee(bin, sizeof(bin));
   if (mcxw72_crc_compute(MCXW72_CRC32_IEEE, bin, sizeof(bin), &res) == 0 &&
@@ -407,8 +413,6 @@ static int cmd_crc_test(void)
       failed++;
     }
 
-  /* 5. Empty payload + invalid mode negative control */
-
   if (mcxw72_crc_compute(MCXW72_CRC32_IEEE, kat, 0u, &res) == 0 && res == 0u)
     {
       printf("p5ctl crc OK: empty CRC32=0x00000000\n");
@@ -435,6 +439,37 @@ static int cmd_crc_test(void)
 #endif
 
 #ifdef CONFIG_MCXW72_LPUART0
+static bool termios_is_raw_8n1(const struct termios *tio, speed_t exp_baud)
+{
+  if (cfgetospeed(tio) != exp_baud || cfgetispeed(tio) != exp_baud)
+    {
+      return false;
+    }
+
+  if ((tio->c_cflag & CSIZE) != CS8 ||
+      (tio->c_cflag & (PARENB | CSTOPB)) != 0u)
+    {
+      return false;
+    }
+
+  if ((tio->c_lflag & (ICANON | ECHO | ISIG)) != 0u)
+    {
+      return false;
+    }
+
+  if ((tio->c_iflag & (ICRNL | IXON)) != 0u)
+    {
+      return false;
+    }
+
+  if ((tio->c_oflag & OPOST) != 0u)
+    {
+      return false;
+    }
+
+  return true;
+}
+
 static int cmd_uart1(const char *mode)
 {
   static const char payload[] = "FRDM-MCXW72-LPUART0-TTYS1-PHASE5-OK-0123456789\n";
@@ -444,10 +479,14 @@ static int cmd_uart1(const char *mode)
   size_t got = 0u;
   bool use_loopback;
   struct termios tio;
+  struct termios tio_bad;
   struct termios tio_rb;
-  int fd;
   struct timespec now_ts;
   int64_t deadline_ms;
+  uint32_t baud_orig;
+  uint32_t baud_921600;
+  uint32_t baud_115200;
+  int fd;
   int failed = 0;
 
   if (strcmp(mode, "loopback") == 0)
@@ -471,30 +510,125 @@ static int cmd_uart1(const char *mode)
       return 1;
     }
 
-  /* Verify termios TCGETS / TCSETS baud rate configuration + readback */
+  baud_orig = mcxw72_lpuart0_get_baud_reg();
+
+  /* 1. Negative controls (M-02 / M-04):
+   *    - Unachievable baud (2,600,000 bps -> min error +2.56% > 2.5% @ 96 MHz) -> EINVAL
+   *    - Unsupported framing (PARENB, CS7) -> EINVAL
+   *    - Hardware BAUD register must remain untouched on every rejection
+   */
 
   memset(&tio, 0, sizeof(tio));
-  memset(&tio_rb, 0, sizeof(tio_rb));
-  if (tcgetattr(fd, &tio) == 0)
+  if (tcgetattr(fd, &tio) != 0)
     {
-      cfmakeraw(&tio);
-      cfsetspeed(&tio, 115200);
-      if (tcsetattr(fd, TCSANOW, &tio) == 0 &&
-          tcgetattr(fd, &tio_rb) == 0 &&
-          cfgetospeed(&tio_rb) == 115200 &&
-          cfgetispeed(&tio_rb) == 115200)
+      printf("p5ctl uart1 FAIL: tcgetattr errno=%d\n", errno);
+      close(fd);
+      return 1;
+    }
+
+  tio_bad = tio;
+  cfmakeraw(&tio_bad);
+  cfsetspeed(&tio_bad, 2600000);
+  if (tcsetattr(fd, TCSANOW, &tio_bad) == 0 || errno != EINVAL ||
+      mcxw72_lpuart0_get_baud_reg() != baud_orig)
+    {
+      printf("p5ctl uart1 FAIL: baud=2600000 not rejected cleanly\n");
+      failed++;
+    }
+  else
+    {
+      printf("p5ctl uart1 OK: baud=2600000 rejected EINVAL (hw unchanged)\n");
+    }
+
+  tio_bad = tio;
+  cfmakeraw(&tio_bad);
+  cfsetspeed(&tio_bad, 921600);
+  tio_bad.c_cflag |= PARENB;
+  if (tcsetattr(fd, TCSANOW, &tio_bad) == 0 || errno != EINVAL ||
+      mcxw72_lpuart0_get_baud_reg() != baud_orig)
+    {
+      printf("p5ctl uart1 FAIL: PARENB not rejected cleanly\n");
+      failed++;
+    }
+  else
+    {
+      printf("p5ctl uart1 OK: PARENB rejected EINVAL (hw unchanged)\n");
+    }
+
+  tio_bad = tio;
+  cfmakeraw(&tio_bad);
+  cfsetspeed(&tio_bad, 921600);
+  tio_bad.c_cflag = (tio_bad.c_cflag & ~CSIZE) | CS7;
+  if (tcsetattr(fd, TCSANOW, &tio_bad) == 0 || errno != EINVAL ||
+      mcxw72_lpuart0_get_baud_reg() != baud_orig)
+    {
+      printf("p5ctl uart1 FAIL: CS7 not rejected cleanly\n");
+      failed++;
+    }
+  else
+    {
+      printf("p5ctl uart1 OK: CS7 rejected EINVAL (hw unchanged)\n");
+    }
+
+  /* 2. Genuine hardware baud reconfiguration (M-04):
+   *    Change 115200 -> 921600 (forces NuttX serial.c to invoke lower-half
+   *    TCSETS) and verify BAUD reg == 0x19000004 (OSR=25/26x, SBR=4, +0.16%)
+   *    plus full raw-mode flag readback.
+   */
+
+  cfmakeraw(&tio);
+  cfsetspeed(&tio, 921600);
+  memset(&tio_rb, 0, sizeof(tio_rb));
+  if (tcsetattr(fd, TCSANOW, &tio) == 0 &&
+      tcgetattr(fd, &tio_rb) == 0 &&
+      termios_is_raw_8n1(&tio_rb, 921600))
+    {
+      baud_921600 = mcxw72_lpuart0_get_baud_reg();
+      if (baud_921600 != baud_orig && baud_921600 == 0x19000004u)
         {
-          printf("p5ctl uart1 OK: termios 115200 raw configured\n");
+          printf("p5ctl uart1 OK: termios 921600 raw reconfigured hw_baud=0x%08lx\n",
+                 (unsigned long)baud_921600);
         }
       else
         {
-          printf("p5ctl uart1 FAIL: tcsetattr/readback errno=%d\n", errno);
+          printf("p5ctl uart1 FAIL: 921600 hw_baud=0x%08lx exp=0x19000004\n",
+                 (unsigned long)baud_921600);
           failed++;
         }
     }
   else
     {
-      printf("p5ctl uart1 FAIL: tcgetattr errno=%d\n", errno);
+      printf("p5ctl uart1 FAIL: 921600 tcsetattr/readback errno=%d\n", errno);
+      failed++;
+    }
+
+  /* 3. Reconfigure back to 115200 raw and verify BAUD reg == 0x10000031
+   *    (OSR=16/17x, SBR=49, 115246 bps, +0.04% error) + raw flags.
+   */
+
+  cfmakeraw(&tio);
+  cfsetspeed(&tio, 115200);
+  memset(&tio_rb, 0, sizeof(tio_rb));
+  if (tcsetattr(fd, TCSANOW, &tio) == 0 &&
+      tcgetattr(fd, &tio_rb) == 0 &&
+      termios_is_raw_8n1(&tio_rb, 115200))
+    {
+      baud_115200 = mcxw72_lpuart0_get_baud_reg();
+      if (baud_115200 == 0x10000031u)
+        {
+          printf("p5ctl uart1 OK: termios 115200 raw configured hw_baud=0x%08lx\n",
+                 (unsigned long)baud_115200);
+        }
+      else
+        {
+          printf("p5ctl uart1 FAIL: 115200 hw_baud=0x%08lx exp=0x10000031\n",
+                 (unsigned long)baud_115200);
+          failed++;
+        }
+    }
+  else
+    {
+      printf("p5ctl uart1 FAIL: 115200 tcsetattr/readback errno=%d\n", errno);
       failed++;
     }
 
@@ -506,7 +640,12 @@ static int cmd_uart1(const char *mode)
 
   if (use_loopback)
     {
-      mcxw72_lpuart0_set_loopback(true);
+      if (mcxw72_lpuart0_set_loopback(true) != 0)
+        {
+          printf("p5ctl uart1 FAIL: enable loopback failed\n");
+          close(fd);
+          return 1;
+        }
     }
 
   clock_gettime(CLOCK_MONOTONIC, &now_ts);
@@ -592,11 +731,151 @@ static int cmd_uart1(const char *mode)
 
   if (use_loopback)
     {
-      mcxw72_lpuart0_set_loopback(false);
+      (void)mcxw72_lpuart0_set_loopback(false);
     }
 
   close(fd);
   printf("p5ctl uart1 SUMMARY: mode=%s failed=%d\n", mode, failed);
+  return (failed == 0) ? 0 : 1;
+}
+#endif
+
+#if defined(CONFIG_MCXW72_LPTMR0) && defined(CONFIG_MCXW72_LPIT0)
+static volatile sig_atomic_t g_t0_sigs = 0;
+static volatile sig_atomic_t g_t1_sigs = 0;
+
+static void timers_sig_handler(int signo)
+{
+  if (signo == SIGUSR1)
+    {
+      g_t0_sigs++;
+    }
+  else if (signo == SIGUSR2)
+    {
+      g_t1_sigs++;
+    }
+}
+
+/* Simultaneous independent coexistence test for /dev/timer0 (LPTMR0 32.768kHz
+ * IRQ 34) and /dev/timer1 (LPIT0 48MHz IRQ 36) running concurrently.
+ */
+
+static int cmd_timers_coex(void)
+{
+  struct timer_notify_s n0;
+  struct timer_notify_s n1;
+  struct timer_status_s st0;
+  struct timer_status_s st1;
+  struct sigaction act;
+  struct sigaction old1;
+  struct sigaction old2;
+  uint32_t mid0 = 0u;
+  uint32_t mid1 = 0u;
+  bool mid0_ok = false;
+  bool mid1_ok = false;
+  int fd0;
+  int fd1;
+  int i;
+  int s0_stop;
+  int s1_stop;
+  int failed = 0;
+
+  fd0 = open("/dev/timer0", O_RDONLY);
+  fd1 = open("/dev/timer1", O_RDONLY);
+  if (fd0 < 0 || fd1 < 0)
+    {
+      printf("p5ctl timers open ERROR: fd0=%d fd1=%d errno=%d\n",
+             fd0, fd1, errno);
+      if (fd0 >= 0) close(fd0);
+      if (fd1 >= 0) close(fd1);
+      return 1;
+    }
+
+  memset(&act, 0, sizeof(act));
+  act.sa_handler = timers_sig_handler;
+  sigaction(SIGUSR1, &act, &old1);
+  sigaction(SIGUSR2, &act, &old2);
+  g_t0_sigs = 0;
+  g_t1_sigs = 0;
+
+  memset(&n0, 0, sizeof(n0));
+  n0.pid = getpid();
+  n0.periodic = true;
+  n0.event.sigev_notify = SIGEV_SIGNAL;
+  n0.event.sigev_signo = SIGUSR1;
+
+  memset(&n1, 0, sizeof(n1));
+  n1.pid = getpid();
+  n1.periodic = true;
+  n1.event.sigev_notify = SIGEV_SIGNAL;
+  n1.event.sigev_signo = SIGUSR2;
+
+  if (ioctl(fd0, TCIOC_SETTIMEOUT, 80000) < 0 ||
+      ioctl(fd1, TCIOC_SETTIMEOUT, 50000) < 0 ||
+      ioctl(fd0, TCIOC_NOTIFICATION, (unsigned long)&n0) < 0 ||
+      ioctl(fd1, TCIOC_NOTIFICATION, (unsigned long)&n1) < 0 ||
+      ioctl(fd0, TCIOC_START, 0) < 0 ||
+      ioctl(fd1, TCIOC_START, 0) < 0)
+    {
+      printf("p5ctl timers FAIL: start/config errno=%d\n", errno);
+      failed++;
+    }
+  else
+    {
+      for (i = 0; i < 18; i++)
+        {
+          usleep(20000);
+          if (ioctl(fd0, TCIOC_GETSTATUS, (unsigned long)&st0) == 0 &&
+              st0.flags == (TCFLAGS_ACTIVE | TCFLAGS_HANDLER) &&
+              st0.timeleft > 0u && st0.timeleft < st0.timeout)
+            {
+              mid0 = st0.timeleft;
+              mid0_ok = true;
+            }
+          if (ioctl(fd1, TCIOC_GETSTATUS, (unsigned long)&st1) == 0 &&
+              st1.flags == (TCFLAGS_ACTIVE | TCFLAGS_HANDLER) &&
+              st1.timeleft > 0u && st1.timeleft < st1.timeout)
+            {
+              mid1 = st1.timeleft;
+              mid1_ok = true;
+            }
+        }
+    }
+
+  (void)ioctl(fd0, TCIOC_STOP, 0);
+  (void)ioctl(fd1, TCIOC_STOP, 0);
+  s0_stop = (int)g_t0_sigs;
+  s1_stop = (int)g_t1_sigs;
+
+  /* Verify no further signals arrive after STOP */
+
+  usleep(120000);
+  if ((int)g_t0_sigs != s0_stop || (int)g_t1_sigs != s1_stop)
+    {
+      printf("p5ctl timers FAIL: post-stop signals t0=%d->%d t1=%d->%d\n",
+             s0_stop, (int)g_t0_sigs, s1_stop, (int)g_t1_sigs);
+      failed++;
+    }
+
+  if (!mid0_ok || !mid1_ok || s0_stop < 3 || s1_stop < 5)
+    {
+      printf("p5ctl timers FAIL: t0_sigs=%d mid0=%lu(ok=%d) t1_sigs=%d mid1=%lu(ok=%d)\n",
+             s0_stop, (unsigned long)mid0, mid0_ok ? 1 : 0,
+             s1_stop, (unsigned long)mid1, mid1_ok ? 1 : 0);
+      failed++;
+    }
+  else
+    {
+      printf("p5ctl timers OK: simultaneous t0(LPTMR0) sigs=%d mid=%lu/80000 t1(LPIT0) sigs=%d mid=%lu/50000\n",
+             s0_stop, (unsigned long)mid0, s1_stop, (unsigned long)mid1);
+    }
+
+  sigaction(SIGUSR1, &old1, NULL);
+  sigaction(SIGUSR2, &old2, NULL);
+  close(fd0);
+  close(fd1);
+
+  printf("p5ctl timers SUMMARY: failed=%d\n", failed);
   return (failed == 0) ? 0 : 1;
 }
 #endif
@@ -627,6 +906,13 @@ int main(int argc, char *argv[])
   if (strcmp(argv[1], "uart1") == 0 && argc >= 3)
     {
       return cmd_uart1(argv[2]);
+    }
+#endif
+
+#if defined(CONFIG_MCXW72_LPTMR0) && defined(CONFIG_MCXW72_LPIT0)
+  if (strcmp(argv[1], "timers") == 0)
+    {
+      return cmd_timers_coex();
     }
 #endif
 

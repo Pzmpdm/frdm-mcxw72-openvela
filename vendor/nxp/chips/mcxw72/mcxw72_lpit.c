@@ -233,6 +233,7 @@ static int lpit_settimeout(struct timer_lowerhalf_s *lower,
   if (priv->started)
     {
       putreg32(0u, priv->base + LPIT_TCTRL0_OFF);
+      putreg32(LPIT_MSR_TIF0, priv->base + LPIT_MSR_OFF);
       putreg32(lpit_us_to_tval(timeout), priv->base + LPIT_TVAL0_OFF);
       putreg32(LPIT_TCTRL_T_EN, priv->base + LPIT_TCTRL0_OFF);
     }
@@ -253,6 +254,7 @@ static void lpit_setcallback(struct timer_lowerhalf_s *lower,
     {
       if (callback != NULL)
         {
+          putreg32(LPIT_MSR_TIF0, priv->base + LPIT_MSR_OFF);
           modifyreg32(priv->base + LPIT_MIER_OFF, 0u, LPIT_MIER_TIE0);
         }
       else
