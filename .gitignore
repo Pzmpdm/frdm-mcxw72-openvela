@@ -1,0 +1,21 @@
+# Upstream openvela trees (fetched by scripts/setup_openvela.sh)
+/nuttx/
+/apps/
+/build/
+/manifests/
+/prebuilts/
+/ref_nxp/
+
+# Build & local environment artifacts
+/out/
+/.venv/
+/build.sh
+*.bin
+*.elf
+*.hex
+*.map
+*.o
+*.d
+.DS_Store
+__pycache__/
+*.pyc

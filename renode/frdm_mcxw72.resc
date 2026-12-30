@@ -1,0 +1,28 @@
+:name: FRDM-MCXW72
+:description: NXP FRDM-MCXW72 (MCXW727CMFTBT) Development Board simulation in Renode
+
+$name?="FRDM-MCXW72"
+$elf?=$ORIGIN/../firmware/build/frdm_mcxw72_selftest.elf
+
+mach create $name
+
+# Load custom C# peripherals (RGPIO, 32-bit LPTMR, FXLS8964AF accelerometer, MCU-Link VCOM peer)
+include $ORIGIN/peripherals/NXP_RGPIO.cs
+include $ORIGIN/peripherals/NXP_LPTMR.cs
+include $ORIGIN/peripherals/FXLS8964AF.cs
+include $ORIGIN/peripherals/HostPeer.cs
+
+# Load FRDM-MCXW72 board description (inherits mcxw727c.repl)
+machine LoadPlatformDescription $ORIGIN/frdm_mcxw72.repl
+
+# Optional CAN hub so FlexCAN0 frames can be inspected or bridged to another node
+emulation CreateCANHub "canHub"
+connector Connect sysbus.can0 canHub
+
+# Set Vector Table Offset on reset and load firmware ELF
+macro reset
+"""
+    sysbus LoadELF $elf
+"""
+
+runMacro $reset

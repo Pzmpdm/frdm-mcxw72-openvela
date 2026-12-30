@@ -1,0 +1,8 @@
+#
+# vendor/nxp/chips/mcxw72/Make.defs
+#
+
+include armv8-m/Make.defs
+
+CHIP_CSRCS  = mcxw72_start.c mcxw72_clock.c mcxw72_irq.c
+CHIP_CSRCS += mcxw72_timerisr.c mcxw72_allocateheap.c mcxw72_serial.c

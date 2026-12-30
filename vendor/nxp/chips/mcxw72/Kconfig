@@ -1,0 +1,54 @@
+#
+# vendor/nxp/chips/mcxw72/Kconfig
+#
+
+if ARCH_CHIP_CUSTOM
+
+comment "NXP MCXW72 Configuration Options"
+
+choice
+	prompt "NXP MCXW72 Chip Selection"
+	default ARCH_CHIP_MCXW727C
+
+config ARCH_CHIP_MCXW727C
+	bool "MCXW727C (Cortex-M33 @ 96MHz, 2MB Flash, 240KB STCM)"
+	select ARCH_CORTEXM33
+	select ARCH_HAVE_MPU
+	select ARM_HAVE_MPU_UNIFIED
+	select ARCH_HAVE_FPU
+	select ARCH_HAVE_IRQPRIO
+	select ARMV8M_HAVE_STACKCHECK
+
+endchoice
+
+menu "MCXW72 Peripheral Selections"
+
+config MCXW72_LPUART0
+	bool "LPUART0"
+	default n
+	select LPUART0_SERIALDRIVER
+	select ARCH_HAVE_SERIAL_TERMIOS
+
+config MCXW72_LPUART1
+	bool "LPUART1 (MCU-Link VCOM Console)"
+	default y
+	select LPUART1_SERIALDRIVER
+	select ARCH_HAVE_SERIAL_TERMIOS
+
+config MCXW72_LPI2C1
+	bool "LPI2C1 (FXLS8964AF Accelerometer)"
+	default n
+	select I2C
+
+config MCXW72_LPSPI1
+	bool "LPSPI1 (MX25R6435F 8MB SPI NOR Flash)"
+	default n
+	select SPI
+
+config MCXW72_LPADC0
+	bool "LPADC0 (ALS-PT19 Ambient Light Sensor)"
+	default n
+
+endmenu
+
+endif

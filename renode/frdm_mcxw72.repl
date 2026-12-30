@@ -1,0 +1,89 @@
+// NXP FRDM-MCXW72 Development Board platform description for Renode
+// Derived directly from official schematic SCH-91744 Rev D (SPF-91744.pdf),
+// netlist (pstxnet.dat / pstchip.dat), BOM (BOM_91744_D.xlsx), and UM12222 Rev 3.0.
+//
+// Board hardware mapped here:
+//   - U1  : MCXW727CMFTBT (Arm Cortex-M33 @ 96 MHz, 2 MB Flash, 240 KB STCM, 32 KB CTCM)
+//   - U10 : FXLS8964AF 3-axis 12-bit accelerometer on LPI2C1 @ 0x19 (SA0 pulled high via R17, INT2 -> PTC7)
+//   - U12 : MX25R6435FM2IL0 64 Mbit (8 MB) SPI NOR Flash on LPSPI1 (PTB0..PTB3, JEDEC C2 28 17)
+//   - U13 : TJA1462AT/0Z 5 Mbps CAN-FD transceiver on CAN0 (PTC4 TX / PTC5 RX -> J21)
+//   - U8  : MCU-Link (LPC55S69) USB-to-UART VCOM bridge on LPUART1 (PTC2 RX / PTC3 TX)
+//   - D13 : RGB LED (common anode to P_LED, active-low): R=PTA21, G=PTA19, B=PTA20
+//   - D14 : Blue User LED (common anode to P_LED, active-low): PTC1
+//   - SW2 : User Wake-up button (active-low to GND): PTC6
+//   - SW3 : ISP / Boot Config button (active-high to VBOARD): PTA4
+//   - SW4 : User NMI button (active-low to GND): PTD1
+
+using "./mcxw727c.repl"
+
+// -----------------------------------------------------------------------------
+// On-board LEDs (D13 RGB & D14 Blue User LED, common-anode -> active-low)
+// -----------------------------------------------------------------------------
+
+led_red: Miscellaneous.LED @ gpioa 21
+    invert: true
+
+led_green: Miscellaneous.LED @ gpioa 19
+    invert: true
+
+led_blue: Miscellaneous.LED @ gpioa 20
+    invert: true
+
+led_user_blue: Miscellaneous.LED @ gpioc 1
+    invert: true
+
+gpioa:
+    19 -> led_green@0
+    20 -> led_blue@0
+    21 -> led_red@0
+
+gpioc:
+    1 -> led_user_blue@0
+
+// -----------------------------------------------------------------------------
+// On-board Push Buttons (SW2, SW3, SW4)
+// -----------------------------------------------------------------------------
+
+// SW2 (PB WU): PTC6, pulled up by R162, pressed -> GND (active-low)
+sw2: Miscellaneous.Button @ gpioc
+    invert: true
+    -> gpioc@6
+
+// SW3 (ISP / BOOT_CFG): PTA4, pressed -> VBOARD (active-high)
+sw3: Miscellaneous.Button @ gpioa
+    -> gpioa@4
+
+// SW4 (User NMI): PTD1, pulled up by R165, pressed -> GND (active-low)
+sw4: Miscellaneous.Button @ gpiod
+    invert: true
+    -> gpiod@1
+
+// -----------------------------------------------------------------------------
+// On-board External 64 Mbit (8 MB) SPI NOR Flash (U12: MX25R6435FM2IL0)
+// Connected to LPSPI1 (PTB0=PCS0, PTB1=SIN, PTB2=SCK, PTB3=SOUT)
+// -----------------------------------------------------------------------------
+
+ext_flash_mem: Memory.MappedMemory
+    size: 0x00800000
+
+mx25r6435f: SPI.GenericSpiFlash @ lpspi1 0
+    underlyingMemory: ext_flash_mem
+    manufacturerId: 0xC2
+    memoryType: 0x28
+    capacityCode: 0x17
+
+// -----------------------------------------------------------------------------
+// On-board 3-Axis Accelerometer (U10: FXLS8964AF)
+// Connected to LPI2C1 (PTB4=SDA, PTB5=SCL) at 7-bit address 0x19
+// INT2 routed via R15 to PTC7
+// -----------------------------------------------------------------------------
+
+fxls8964af: Sensors.FXLS8964AF @ lpi2c1 0x19
+    INT2 -> gpioc@7
+
+// -----------------------------------------------------------------------------
+// On-board MCU-Link Virtual COM Peer (U8 LPC55S69 -> LPUART1)
+// -----------------------------------------------------------------------------
+
+mculink_vcom: UART.HostPeer @ sysbus <0x60000000, +4>
+    uart: lpuart1

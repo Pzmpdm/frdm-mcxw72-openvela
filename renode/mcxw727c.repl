@@ -1,0 +1,385 @@
+// NXP MCXW727CMFTBT (MCX W72) SoC platform description for Renode
+// Sources:
+//   - Official CMSIS header: MCXW727C_cm33_core0_COMMON.h / periph3/*.h
+//   - Zephyr DTS: nxp_mcxw727c.dtsi / nxp_mcxw727c_ns.dtsi / nxp_mcxw7x_common.dtsi
+//   - FRDM-MCXW72 Schematics (SPF-91744 Rev D) & User Manual (UM12222 Rev 3.0)
+//
+// Both Non-Secure (0x0000_0000 / 0x2000_0000 / 0x4000_0000) and
+// Secure (0x1000_0000 / 0x3000_0000 / 0x5000_0000) aliases are mapped to the
+// same backing memories and peripheral instances so both NS and S firmware boot cleanly.
+
+cpu: CPU.CortexM @ sysbus
+    cpuType: "cortex-m33"
+    nvic: nvic
+
+nvic: IRQControllers.NVIC @ sysbus 0xE000E000
+    priorityMask: 0xE0
+    systickFrequency: 96000000
+    IRQ -> cpu@0
+
+dwt: Miscellaneous.DWT @ sysbus 0xE0001000
+    frequency: 96000000
+
+// -----------------------------------------------------------------------------
+// On-chip Flash & SRAM (Dual Non-Secure / Secure alias mapping)
+// -----------------------------------------------------------------------------
+
+// 2 MB Internal Program Flash (FMU0 / MSF1)
+flash: Memory.MappedMemory @ {
+        sysbus 0x00000000;
+        sysbus 0x10000000
+    }
+    size: 0x00200000
+
+// 32 KB IFR0 (Information Flash Region: EUI64, calibration, user sector)
+ifr0: Memory.MappedMemory @ {
+        sysbus 0x02000000;
+        sysbus 0x12000000
+    }
+    size: 0x00008000
+
+// 32 KB Code-TCM (CTCM0)
+ctcm: Memory.MappedMemory @ {
+        sysbus 0x04000000;
+        sysbus 0x14000000
+    }
+    size: 0x00008000
+
+// 240 KB System-TCM (STCM0: 232 KB main + 8 KB VBAT-retained top bank)
+stcm: Memory.MappedMemory @ {
+        sysbus 0x20000000;
+        sysbus 0x30000000
+    }
+    size: 0x0003C000
+
+// 80 KB SMU2 shared memory window (64 KB SRAM shared with NBU radio core)
+smu2: Memory.MappedMemory @ {
+        sysbus 0x489C0000;
+        sysbus 0x589C0000
+    }
+    size: 0x00014000
+
+// -----------------------------------------------------------------------------
+// Clock, Power, Reset & Flash Control
+// -----------------------------------------------------------------------------
+
+// MRCC - Module Reset and Clock Control (0x4001_C000 / 0x5001_C000)
+mrcc: Memory.ArrayMemory @ {
+        sysbus 0x4001C000;
+        sysbus 0x5001C000
+    }
+    size: 0x1000
+
+// SCG0 - System Clock Generator (0x4001_E000 / 0x5001_E000)
+// Automatically reflects clock ready/valid bits (SOSCVLD, FIRCVLD, ROSCVLD)
+// and mirrors RCCR into CSR so SDK / Zephyr clock init never stalls.
+scg0: Python.PythonPeripheral @ {
+        sysbus 0x4001E000;
+        sysbus 0x5001E000
+    }
+    size: 0x1000
+    initable: true
+    script: '''
+if request.IsInit:
+    regs = {
+        0x000: 0x02000000,   # VERID
+        0x010: 0x03000003,   # CSR: FIRC selected, slow div=4
+        0x014: 0x03000003,   # RCCR
+        0x100: 0x01000001,   # SOSCCSR: SOSCVLD | SOSCEN
+        0x300: 0x01000001,   # FIRCCSR: FIRCVLD | FIRCEN
+        0x308: 0x00000002,   # FIRCCFG: 96 MHz
+        0x400: 0x01000001,   # ROSCCSR: ROSCVLD | ROSCEN
+    }
+elif request.IsWrite:
+    off = request.Offset
+    val = request.Value
+    regs[off] = val
+    if off == 0x014:  # RCCR -> mirror into CSR immediately
+        regs[0x010] = val
+    elif off in (0x100, 0x300, 0x400):  # *CSR: set valid bit (bit 24) when enabled
+        if val & 1:
+            regs[off] = val | (1 << 24)
+        else:
+            regs[off] = val & ~(1 << 24)
+elif request.IsRead:
+    request.Value = regs.get(request.Offset, 0)
+'''
+
+// CCM32K - 32 kHz Clock Control Module (0x4001_F000 / 0x5001_F000)
+ccm32k: Python.PythonPeripheral @ {
+        sysbus 0x4001F000;
+        sysbus 0x5001F000
+    }
+    size: 0x1000
+    initable: true
+    script: '''
+if request.IsInit:
+    regs = {
+        0x00: 0x00000001,  # FRO32K_CTRL
+        0x08: 0x00000001,  # OSC32K_CTRL
+        0x0C: 0x00000007,  # STATUS: FRO32K_ACTIVE | OSC32K_ACTIVE | CLOCK_DET
+        0x1C: 0x00000007,  # CGC32K
+    }
+elif request.IsWrite:
+    regs[request.Offset] = request.Value
+    status = 0
+    if regs.get(0x00, 0) & 1:
+        status |= 0x01  # FRO32K_ACTIVE
+    if regs.get(0x08, 0) & 1:
+        status |= 0x06  # OSC32K_ACTIVE | READY
+    regs[0x0C] = status
+elif request.IsRead:
+    request.Value = regs.get(request.Offset, 0)
+'''
+
+// FMU0 - Flash Memory Unit (MSF1, 0x4002_0000 / 0x5002_0000)
+// Keeps FSTAT.CCIF (bit 7) set so flash readiness polling returns immediately.
+fmu0: Python.PythonPeripheral @ {
+        sysbus 0x40020000;
+        sysbus 0x50020000
+    }
+    size: 0x1000
+    initable: true
+    script: '''
+if request.IsInit:
+    regs = {0x00: 0x80}  # FSTAT: CCIF=1
+elif request.IsWrite:
+    if request.Offset == 0x00:
+        regs[0x00] = 0x80  # Command completes immediately
+    else:
+        regs[request.Offset] = request.Value
+elif request.IsRead:
+    request.Value = regs.get(request.Offset, 0)
+'''
+
+// WDOG0 & WDOG1 - 32-bit Watchdog Timers (ULK + RCS always ready so init/disable passes)
+wdog0: Python.PythonPeripheral @ {
+        sysbus 0x4001A000;
+        sysbus 0x5001A000
+    }
+    size: 0x1000
+    initable: true
+    script: '''
+if request.IsInit:
+    regs = {0x00: 0x00002920, 0x04: 0x00000000, 0x08: 0x0000FFFF, 0x0C: 0x00000000}
+elif request.IsWrite:
+    if request.Offset == 0x00:
+        regs[0x00] = request.Value | (1 << 11) | (1 << 10)  # ULK | RCS
+    else:
+        regs[request.Offset] = request.Value
+elif request.IsRead:
+    request.Value = regs.get(request.Offset, 0)
+'''
+
+wdog1: Python.PythonPeripheral @ {
+        sysbus 0x4001B000;
+        sysbus 0x5001B000
+    }
+    size: 0x1000
+    initable: true
+    script: '''
+if request.IsInit:
+    regs = {0x00: 0x00002920, 0x04: 0x00000000, 0x08: 0x0000FFFF, 0x0C: 0x00000000}
+elif request.IsWrite:
+    if request.Offset == 0x00:
+        regs[0x00] = request.Value | (1 << 11) | (1 << 10)
+    else:
+        regs[request.Offset] = request.Value
+elif request.IsRead:
+    request.Value = regs.get(request.Offset, 0)
+'''
+
+// System control / power / wakeup / pinmux register banks (R/W backing)
+cmc0: Memory.ArrayMemory @ { sysbus 0x40001000; sysbus 0x50001000 }
+    size: 0x1000
+
+dma0: Memory.ArrayMemory @ { sysbus 0x40002000; sysbus 0x50002000 }
+    size: 0x10000
+
+mscm0: Memory.ArrayMemory @ { sysbus 0x40014000; sysbus 0x50014000 }
+    size: 0x1000
+
+spc0: Python.PythonPeripheral @ { sysbus 0x40016000; sysbus 0x50016000 }
+    size: 0x1000
+    initable: true
+    script: '''
+if request.IsInit:
+    regs = {0x10: 0x00000000}  # SC: BUSY=0
+elif request.IsWrite:
+    regs[request.Offset] = request.Value
+    if request.Offset == 0x10:
+        regs[0x10] = request.Value & ~1  # Clear BUSY bit immediately
+elif request.IsRead:
+    request.Value = regs.get(request.Offset, 0)
+'''
+
+wuu0: Memory.ArrayMemory @ { sysbus 0x40019000; sysbus 0x50019000 }
+    size: 0x1000
+
+crc0: Memory.ArrayMemory @ { sysbus 0x40023000; sysbus 0x50023000 }
+    size: 0x1000
+
+vbat0: Memory.ArrayMemory @ { sysbus 0x4002B000; sysbus 0x5002B000 }
+    size: 0x1000
+
+rtc0: Memory.ArrayMemory @ { sysbus 0x4002C000; sysbus 0x5002C000 }
+    size: 0x1000
+
+tpm0: Memory.ArrayMemory @ { sysbus 0x40031000; sysbus 0x50031000 }
+    size: 0x1000
+
+tpm1: Memory.ArrayMemory @ { sysbus 0x40032000; sysbus 0x50032000 }
+    size: 0x1000
+
+rfmc: Memory.ArrayMemory @ { sysbus 0x40040000; sysbus 0x50040000 }
+    size: 0x1000
+
+porta: Memory.ArrayMemory @ { sysbus 0x40042000; sysbus 0x50042000 }
+    size: 0x1000
+
+portb: Memory.ArrayMemory @ { sysbus 0x40043000; sysbus 0x50043000 }
+    size: 0x1000
+
+portc: Memory.ArrayMemory @ { sysbus 0x40044000; sysbus 0x50044000 }
+    size: 0x1000
+
+portd: Memory.ArrayMemory @ { sysbus 0x40045000; sysbus 0x50045000 }
+    size: 0x1000
+
+adc0: Memory.ArrayMemory @ { sysbus 0x40047000; sysbus 0x50047000 }
+    size: 0x1000
+
+vref0: Memory.ArrayMemory @ { sysbus 0x4004A000; sysbus 0x5004A000 }
+    size: 0x1000
+
+// -----------------------------------------------------------------------------
+// Native Renode NXP Communication, Timer & Concurrency Peripherals
+// -----------------------------------------------------------------------------
+
+// LPUART0 (PTA16 RX / PTA17 TX - Arduino D0/D1, mikroBUS, BT HCI)
+lpuart0: UART.NXP_LPUART @ {
+        sysbus 0x40038000;
+        sysbus 0x50038000
+    }
+    frequency: 96000000
+    fifoSize: 8
+    IRQ -> nvic@44
+
+// LPUART1 (PTC2 RX / PTC3 TX - Onboard MCU-Link USB-to-UART Debug Console)
+lpuart1: UART.NXP_LPUART @ {
+        sysbus 0x40039000;
+        sysbus 0x50039000
+    }
+    frequency: 96000000
+    fifoSize: 8
+    IRQ -> nvic@45
+
+// LPI2C0 (0x4003_3000 / 0x5003_3000)
+lpi2c0: I2C.S32K3XX_LowPowerInterIntegratedCircuit @ {
+        sysbus 0x40033000;
+        sysbus 0x50033000
+    }
+    -> nvic@39
+
+// LPI2C1 (PTB4 SDA / PTB5 SCL - FXLS8964AF Accelerometer @ 0x19, Arduino, mikroBUS, Pmod)
+lpi2c1: I2C.S32K3XX_LowPowerInterIntegratedCircuit @ {
+        sysbus 0x40034000;
+        sysbus 0x50034000
+    }
+    -> nvic@40
+
+// LPSPI0 (0x4003_6000 / 0x5003_6000)
+lpspi0: SPI.IMXRT_LPSPI @ {
+        sysbus 0x40036000;
+        sysbus 0x50036000
+    }
+    -> nvic@42
+
+// LPSPI1 (PTB0 PCS0 / PTB1 SIN / PTB2 SCK / PTB3 SOUT - MX25R6435F 64Mbit NOR Flash)
+lpspi1: SPI.IMXRT_LPSPI @ {
+        sysbus 0x40037000;
+        sysbus 0x50037000
+    }
+    -> nvic@43
+
+// FlexCAN0 (PTC4 TX / PTC5 RX - TJA1462AT 5Mbps CAN-FD Transceiver, J21)
+// Note: Renode's NXP_FlexCAN model requires numberOfMessageBuffers >= 64 (IFLAG2/IMASK2).
+can0: CAN.NXP_FlexCAN @ {
+        sysbus 0x4003B000;
+        sysbus 0x5003B000
+    }
+    numberOfMessageBuffers: 64
+    -> nvic@47
+
+// LPTMR0 & LPTMR1 - 32-bit Low-Power Timers (32.768 kHz XTAL Y2)
+lptmr0: Timers.NXP_LPTMR @ {
+        sysbus 0x4002D000;
+        sysbus 0x5002D000
+    }
+    frequency: 32768
+    IRQ -> nvic@34
+
+lptmr1: Timers.NXP_LPTMR @ {
+        sysbus 0x4002E000;
+        sysbus 0x5002E000
+    }
+    frequency: 32768
+    IRQ -> nvic@35
+
+// LPIT0 - Low-Power Periodic Interrupt Timer
+lpit0: Timers.S32K_LPIT @ {
+        sysbus 0x4002F000;
+        sysbus 0x5002F000
+    }
+    frequency: 48000000
+    IRQ -> nvic@36
+
+// FlexIO0 (0x4003_A000..0x4003_AFFF; ArrayMemory avoids 16KB S32K3XX_FlexIO overlap with CAN0 @ 0x4003_B000)
+flexio0: Memory.ArrayMemory @ {
+        sysbus 0x4003A000;
+        sysbus 0x5003A000
+    }
+    size: 0x1000
+
+// SEMA42 Hardware Semaphores (16 byte-wide gate registers + RSTGT)
+sema42: Memory.ArrayMemory @ {
+        sysbus 0x4003F000;
+        sysbus 0x5003F000
+    }
+    size: 0x1000
+
+// -----------------------------------------------------------------------------
+// RGPIO Controllers (MCXW727C Exact Register Layout: PDOR=0x40..ISFR=0x120)
+// -----------------------------------------------------------------------------
+
+gpioa: GPIOPort.NXP_RGPIO @ {
+        sysbus 0x48010000;
+        sysbus 0x58010000
+    }
+    numberOfPins: 32
+    IRQ0 -> nvic@59
+    IRQ1 -> nvic@60
+
+gpiob: GPIOPort.NXP_RGPIO @ {
+        sysbus 0x48020000;
+        sysbus 0x58020000
+    }
+    numberOfPins: 32
+    IRQ0 -> nvic@61
+    IRQ1 -> nvic@62
+
+gpioc: GPIOPort.NXP_RGPIO @ {
+        sysbus 0x48030000;
+        sysbus 0x58030000
+    }
+    numberOfPins: 32
+    IRQ0 -> nvic@63
+    IRQ1 -> nvic@64
+
+gpiod: GPIOPort.NXP_RGPIO @ {
+        sysbus 0x40046000;
+        sysbus 0x50046000
+    }
+    numberOfPins: 32
+    IRQ0 -> nvic@65
+    IRQ1 -> nvic@66
