@@ -37,11 +37,11 @@
 #define LPTMR_PSR_PCS_32K   2u
 #define LPTMR_PSR_PBYP      (1u << 2)
 
-#define CCM32K_OSC32K_CTRL  (MCXW72_CCM32K_BASE + 0x08u)
-#define CCM32K_STATUS       (MCXW72_CCM32K_BASE + 0x0Cu)
-#define CCM32K_CGC32K       (MCXW72_CCM32K_BASE + 0x1Cu)
-#define CCM32K_STAT_ACTIVE  0x07u
-#define MRCC_LPTMR0_OFF     0x440u
+#define CCM32K_OSC32K_CTRL     (MCXW72_CCM32K_BASE + 0x08u)
+#define CCM32K_STATUS          (MCXW72_CCM32K_BASE + 0x0Cu)
+#define CCM32K_CGC32K          (MCXW72_CCM32K_BASE + 0x1Cu)
+#define CCM32K_STAT_OSC32K_RDY ((1u << 0) | (1u << 2)) /* OSC32K_ACTIVE | CLOCK_DET */
+#define MRCC_LPTMR0_OFF        0x440u
 
 #define LPTMR_CLK_HZ        32768u
 /* Max timeout fitting in uint32_t microseconds (~4294 s, well within 32-bit 32.768 kHz counter) */
@@ -316,7 +316,8 @@ int mcxw72_lptmr_initialize(const char *devpath, int timer_id)
   modifyreg32(CCM32K_CGC32K, 0u, 0x3Fu);
   while (timeout > 0u)
     {
-      if ((getreg32(CCM32K_STATUS) & CCM32K_STAT_ACTIVE) != 0u)
+      if ((getreg32(CCM32K_STATUS) & CCM32K_STAT_OSC32K_RDY) ==
+          CCM32K_STAT_OSC32K_RDY)
         {
           osc_ok = true;
           break;

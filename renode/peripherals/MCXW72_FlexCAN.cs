@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Antmicro.Renode.Core;
 using Antmicro.Renode.Core.CAN;
 using Antmicro.Renode.Logging;
@@ -7,10 +8,12 @@ using Antmicro.Renode.Peripherals.Bus;
 namespace Antmicro.Renode.Peripherals.CAN
 {
     // Hardware-accurate NXP MCXW727C FlexCAN0 peripheral model for Renode.
-    // Implements MCR/CTRL1/CTRL2/TIMER/RXMGMASK/RX14MASK/RX15MASK/IMASK1-2/IFLAG1-2,
-    // 64 Classic CAN Message Buffers (0x080..0x47F), and individual RXIMR0..63 (0x880..0x97F).
-    // Unlike Renode's built-in NXP_FlexCAN, this model faithfully writes the received frame's
-    // IDE, RTR, DLC, STD/EXT ID, TIMESTAMP, and DATA into the matched RX Message Buffer per RM.
+    // Implements MCR/CTRL1/CTRL2/TIMER/RXMGMASK/RX14MASK/RX15MASK/IMASK1/IFLAG1,
+    // 32 Classic CAN Message Buffers (0x080..0x27F), and individual RXIMR0..31 (0x880..0x8FF).
+    // Supports:
+    //   - Faithful RX MB writeback of IDE, RTR, DLC, STD/EXT ID, TIMESTAMP, DATA
+    //   - Hardware-accurate RTR TX->RX_EMPTY mailbox transition + same-ID Data response delivery
+    //   - Optional TxHold / FlushPendingTx() for deterministic TX mailbox saturation testing
     public class MCXW72_FlexCAN : ICAN, IDoubleWordPeripheral, IKnownSize
     {
         public MCXW72_FlexCAN()
@@ -18,12 +21,30 @@ namespace Antmicro.Renode.Peripherals.CAN
             IRQ = new GPIO();
             mbRam = new uint[MaxMessageBuffers * 4];
             rximr = new uint[MaxMessageBuffers];
+            pendingTx = new Queue<int>();
             Reset();
         }
 
         public GPIO IRQ { get; }
         public long Size => 0x1000;
+        public bool TxHold { get; set; }
         public event Action<CANMessageFrame> FrameSent;
+
+        public void FlushPendingTx()
+        {
+            TxHold = false;
+            while (pendingTx.Count > 0)
+            {
+                int mbIdx = pendingTx.Dequeue();
+                uint code = (mbRam[mbIdx * 4] >> 24) & 0xFu;
+                if (IsNormalMode() && code == MbCodeTxData)
+                {
+                    CompleteTransmitMailbox(mbIdx);
+                }
+            }
+        }
+
+        public int PendingTxCount => pendingTx.Count;
 
         public void Reset()
         {
@@ -34,13 +55,13 @@ namespace Antmicro.Renode.Peripherals.CAN
             rx14mask = 0xFFFFFFFFu;
             rx15mask = 0xFFFFFFFFu;
             imask1 = 0;
-            imask2 = 0;
             iflag1 = 0;
-            iflag2 = 0;
             cbt = 0;
             fdctrl = 0;
             fdcbt = 0;
             timerCounter = 0;
+            TxHold = false;
+            pendingTx.Clear();
             Array.Clear(mbRam, 0, mbRam.Length);
             for (int i = 0; i < rximr.Length; i++)
             {
@@ -72,9 +93,7 @@ namespace Antmicro.Renode.Peripherals.CAN
                 case 0x014: return rx14mask;
                 case 0x018: return rx15mask;
                 case 0x020: return 0u; // ESR1
-                case 0x024: return imask2;
                 case 0x028: return imask1;
-                case 0x02C: return iflag2;
                 case 0x030: return iflag1;
                 case 0x034: return ctrl2;
                 case 0x050: return cbt;
@@ -98,7 +117,17 @@ namespace Antmicro.Renode.Peripherals.CAN
                     uint code = (value >> 24) & 0xFu;
                     if (code == MbCodeTxData)
                     {
-                        TransmitMailbox(mbIdx);
+                        if (TxHold)
+                        {
+                            if (!pendingTx.Contains(mbIdx))
+                            {
+                                pendingTx.Enqueue(mbIdx);
+                            }
+                        }
+                        else
+                        {
+                            CompleteTransmitMailbox(mbIdx);
+                        }
                     }
                 }
                 return;
@@ -131,16 +160,8 @@ namespace Antmicro.Renode.Peripherals.CAN
                 case 0x018:
                     rx15mask = value;
                     break;
-                case 0x024:
-                    imask2 = value;
-                    UpdateInterrupt();
-                    break;
                 case 0x028:
                     imask1 = value;
-                    UpdateInterrupt();
-                    break;
-                case 0x02C:
-                    iflag2 &= ~value;
                     UpdateInterrupt();
                     break;
                 case 0x030:
@@ -179,6 +200,32 @@ namespace Antmicro.Renode.Peripherals.CAN
                 ? (message.Id & 0x1FFFFFFFu)
                 : ((message.Id & 0x7FFu) << 18);
 
+            // Pass 1: Deliver non-RTR remote Data responses into RTR-switched TX MBs (8..maxMb-1)
+            // matching exact ID + IDE first, reproducing real FlexCAN TX-to-RX RTR ownership.
+            if (!message.RemoteFrame)
+            {
+                for (int i = 8; i < maxMb; i++)
+                {
+                    int baseIdx = i * 4;
+                    uint cs = mbRam[baseIdx];
+                    uint code = (cs >> 24) & 0xFu;
+                    if (code != MbCodeRxEmpty)
+                    {
+                        continue;
+                    }
+                    bool mbIde = (cs & MbCsIde) != 0;
+                    uint filterId = mbRam[baseIdx + 1] & 0x1FFFFFFFu;
+                    if (mbIde == message.ExtendedFormat && filterId == incomingIdWord)
+                    {
+                        StoreReceivedFrame(i, message, incomingIdWord);
+                        this.Log(LogLevel.Info, "CAN_FLEX> RTR_RX_MB{0} id=0x{1:X} len={2}",
+                            i, message.Id, message.Data?.Length ?? 0);
+                        return;
+                    }
+                }
+            }
+
+            // Pass 2: Standard RX mailbox matching across 0..maxMb-1
             for (int i = 0; i < maxMb; i++)
             {
                 int baseIdx = i * 4;
@@ -221,44 +268,50 @@ namespace Antmicro.Renode.Peripherals.CAN
                     continue;
                 }
 
-                int dlc = Math.Min(message.Data?.Length ?? 0, 8);
-                uint newCs = (MbCodeRxFull << 24) |
-                             ((uint)dlc << 16) |
-                             ((++timerCounter) & 0xFFFFu);
-                if (message.ExtendedFormat)
-                {
-                    newCs |= MbCsIde | MbCsSrr;
-                }
-                if (message.RemoteFrame)
-                {
-                    newCs |= MbCsRtr;
-                }
-
-                uint w0 = 0;
-                uint w1 = 0;
-                if (message.Data != null)
-                {
-                    for (int b = 0; b < dlc; b++)
-                    {
-                        if (b < 4)
-                        {
-                            w0 |= (uint)message.Data[b] << (24 - (b * 8));
-                        }
-                        else
-                        {
-                            w1 |= (uint)message.Data[b] << (24 - ((b - 4) * 8));
-                        }
-                    }
-                }
-
-                mbRam[baseIdx + 0] = newCs;
-                mbRam[baseIdx + 1] = incomingIdWord;
-                mbRam[baseIdx + 2] = w0;
-                mbRam[baseIdx + 3] = w1;
-
-                SetIflag(i);
+                StoreReceivedFrame(i, message, incomingIdWord);
                 return;
             }
+        }
+
+        private void StoreReceivedFrame(int mbIdx, CANMessageFrame message, uint incomingIdWord)
+        {
+            int baseIdx = mbIdx * 4;
+            int dlc = Math.Min(message.Data?.Length ?? 0, 8);
+            uint newCs = (MbCodeRxFull << 24) |
+                         ((uint)dlc << 16) |
+                         ((++timerCounter) & 0xFFFFu);
+            if (message.ExtendedFormat)
+            {
+                newCs |= MbCsIde | MbCsSrr;
+            }
+            if (message.RemoteFrame)
+            {
+                newCs |= MbCsRtr;
+            }
+
+            uint w0 = 0;
+            uint w1 = 0;
+            if (message.Data != null)
+            {
+                for (int b = 0; b < dlc; b++)
+                {
+                    if (b < 4)
+                    {
+                        w0 |= (uint)message.Data[b] << (24 - (b * 8));
+                    }
+                    else
+                    {
+                        w1 |= (uint)message.Data[b] << (24 - ((b - 4) * 8));
+                    }
+                }
+            }
+
+            mbRam[baseIdx + 0] = newCs;
+            mbRam[baseIdx + 1] = incomingIdWord;
+            mbRam[baseIdx + 2] = w0;
+            mbRam[baseIdx + 3] = w1;
+
+            SetIflag(mbIdx);
         }
 
         private void WriteMcr(uint value)
@@ -271,15 +324,13 @@ namespace Antmicro.Renode.Peripherals.CAN
                 rx14mask = 0xFFFFFFFFu;
                 rx15mask = 0xFFFFFFFFu;
                 imask1 = 0;
-                imask2 = 0;
                 iflag1 = 0;
-                iflag2 = 0;
+                pendingTx.Clear();
                 mcr = McrFrz | McrHalt | McrFrzAck | McrNotRdy | McrSupv | 0x0Fu;
                 UpdateInterrupt();
                 return;
             }
 
-            // Preserve writable control bits and compute hardware status flags
             uint next = value & ~(McrSoftRst | McrLpmAck | McrFrzAck | McrNotRdy);
             bool mdis = (next & McrMdis) != 0;
             bool freeze = (next & McrFrz) != 0 && (next & McrHalt) != 0;
@@ -291,6 +342,7 @@ namespace Antmicro.Renode.Peripherals.CAN
             if (freeze)
             {
                 next |= McrFrzAck | McrNotRdy;
+                pendingTx.Clear();
             }
 
             mcr = next;
@@ -301,7 +353,7 @@ namespace Antmicro.Renode.Peripherals.CAN
             return (mcr & (McrMdis | McrFrzAck)) == 0;
         }
 
-        private void TransmitMailbox(int mbIdx)
+        private void CompleteTransmitMailbox(int mbIdx)
         {
             int baseIdx = mbIdx * 4;
             uint cs = mbRam[baseIdx + 0];
@@ -315,17 +367,24 @@ namespace Antmicro.Renode.Peripherals.CAN
             uint id = ide ? (idWord & 0x1FFFFFFFu) : ((idWord >> 18) & 0x7FFu);
 
             var data = new byte[dlc];
-            for (int b = 0; b < dlc; b++)
+            if (!rtr)
             {
-                data[b] = b < 4
-                    ? (byte)((w0 >> (24 - (b * 8))) & 0xFFu)
-                    : (byte)((w1 >> (24 - ((b - 4) * 8))) & 0xFFu);
+                for (int b = 0; b < dlc; b++)
+                {
+                    data[b] = b < 4
+                        ? (byte)((w0 >> (24 - (b * 8))) & 0xFFu)
+                        : (byte)((w1 >> (24 - ((b - 4) * 8))) & 0xFFu);
+                }
             }
 
-            // Transition TX MB to INACTIVE with updated timestamp and set TX IFLAG
-            mbRam[baseIdx + 0] = (cs & ~(0xFu << 24) & ~0xFFFFu) |
-                                 (MbCodeTxInactive << 24) |
-                                 ((++timerCounter) & 0xFFFFu);
+            // Per NXP FlexCAN RM: transmitting a Remote Frame (RTR=1) switches the
+            // TX mailbox into RX_EMPTY (0x4) with matching ID/IDE (and RTR=0) to
+            // capture the remote Data response; normal Data TX transitions to TX_INACTIVE (0x8).
+            uint nextCode = rtr ? MbCodeRxEmpty : MbCodeTxInactive;
+            uint nextCs = (cs & ~(0xFu << 24) & ~0xFFFFu & ~MbCsRtr) |
+                          (nextCode << 24) |
+                          ((++timerCounter) & 0xFFFFu);
+            mbRam[baseIdx + 0] = nextCs;
             SetIflag(mbIdx);
 
             var frame = new CANMessageFrame(id, data, ide, rtr, false, false);
@@ -348,24 +407,19 @@ namespace Antmicro.Renode.Peripherals.CAN
 
         private void SetIflag(int mbIdx)
         {
-            if (mbIdx < 32)
+            if (mbIdx >= 0 && mbIdx < 32)
             {
                 iflag1 |= (1u << mbIdx);
-            }
-            else if (mbIdx < 64)
-            {
-                iflag2 |= (1u << (mbIdx - 32));
             }
             UpdateInterrupt();
         }
 
         private void UpdateInterrupt()
         {
-            bool active = ((iflag1 & imask1) != 0) || ((iflag2 & imask2) != 0);
-            IRQ.Set(active);
+            IRQ.Set((iflag1 & imask1) != 0);
         }
 
-        private const int MaxMessageBuffers = 64;
+        private const int MaxMessageBuffers = 32;
         private const int MbBaseOffset = 0x080;
         private const int RximrBaseOffset = 0x880;
 
@@ -394,6 +448,7 @@ namespace Antmicro.Renode.Peripherals.CAN
 
         private readonly uint[] mbRam;
         private readonly uint[] rximr;
+        private readonly Queue<int> pendingTx;
         private uint mcr;
         private uint ctrl1;
         private uint ctrl2;
@@ -401,9 +456,7 @@ namespace Antmicro.Renode.Peripherals.CAN
         private uint rx14mask;
         private uint rx15mask;
         private uint imask1;
-        private uint imask2;
         private uint iflag1;
-        private uint iflag2;
         private uint cbt;
         private uint fdctrl;
         private uint fdcbt;

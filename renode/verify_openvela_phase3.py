@@ -2,9 +2,17 @@
 """Deterministic Renode end-to-end verification for FRDM-MCXW72 openvela Phase 3.
 
 Verifies:
-  - Phase 2 stack (LED, LittleFS safe mount, uORB accel + light)
-  - Phase 3A: FlexCAN0 SocketCAN (can0) real bidirectional TX/RX via CANHub + CANEchoPeer
-  - Phase 3B: LPTMR0 32.768 kHz hardware timer (/dev/timer0) interrupt callbacks
+  - Full-config core health: NSH, D13 Green LED ON, /dev/mtd0, /dev/timer0, heap > 190 KB, uORB accel + light
+  - Phase 3B: LPTMR0 32.768 kHz hardware timer (/dev/timer0) interrupt callbacks & countdown interval sanity
+  - Phase 3A: FlexCAN0 SocketCAN (can0) via external CANEchoPeer on canHub (no internal loopback):
+      * Standard (11-bit) and Extended (29-bit) bidirectional TX/RX
+      * RTR TX->RX mailbox ownership: same-ID Data response (0x125 -> 0x125 AA BB CC DD)
+        with concurrent ordinary Data TX (0x200 -> 0x201) while RTR mailbox is pending
+      * TX mailbox exhaustion backpressure: TxHold=true across 10 frames (8 MBs filled + 2 backpressured),
+        then FlushPendingTx() verifying ALL 10 frames arrive with zero silent drops
+      * Negative-control-sensitive ifdown/ifup lifecycle:
+          ifdown -> ifconfig shows DOWN -> cansend rejected & suppressed on bus ->
+          ifup -> ifconfig shows UP -> bidirectional recovery (0x321 -> 0x322)
 """
 
 import os
@@ -30,7 +38,9 @@ connector Connect sysbus.canPeer canHub
 
 emulation RunFor "0.8"
 
-# 1. Check /dev/timer0 and SocketCAN can0 interface
+# 1. Check devices, D13 Green LED ON, and initial SocketCAN can0 UP
+echo "STAGE_BEGIN_INIT"
+sysbus.gpioa.led_green State
 sysbus.mculink_vcom Inject "ls /dev"
 emulation RunFor "0.2"
 sysbus.mculink_vcom Inject "ifup can0"
@@ -38,32 +48,87 @@ emulation RunFor "0.2"
 sysbus.mculink_vcom Inject "ifconfig"
 emulation RunFor "0.2"
 
-# 2. Phase 3B: Verify LPTMR0 32.768 kHz hardware timer interrupts via /dev/timer0
+# 2. Phase 3B: LPTMR0 32.768 kHz hardware timer interrupts via /dev/timer0
+echo "STAGE_BEGIN_TIMER"
 sysbus.mculink_vcom Inject "timer -d /dev/timer0"
 emulation RunFor "0.5"
 
-# 3. Phase 3A: Start candump in background, send Standard + Extended + RTR frames via cansend,
-#    and verify CANEchoPeer receives them on canHub and echoes (id+1) back to FlexCAN0 RX IRQ!
-sysbus.mculink_vcom Inject "candump -n 3 can0 &"
+# 3. Phase 3A-1: Standard + Extended bidirectional TX/RX
+echo "STAGE_BEGIN_CAN_STD_EXT"
+sysbus.mculink_vcom Inject "candump -n 2 can0 &"
 emulation RunFor "0.1"
 sysbus.mculink_vcom Inject "cansend can0 123#DEADBEEF"
-emulation RunFor "0.2"
+emulation RunFor "0.15"
 sysbus.mculink_vcom Inject "cansend can0 12345678#CAFEBABE"
 emulation RunFor "0.2"
-sysbus.mculink_vcom Inject "cansend can0 125#R4"
-emulation RunFor "0.3"
 
-# 3b. Verify clean ifdown / ifup lifecycle recovery on can0
-sysbus.mculink_vcom Inject "ifdown can0"
+# 4. Phase 3A-2: RTR TX->RX mailbox ownership + concurrent ordinary TX while RTR is pending
+echo "STAGE_BEGIN_CAN_RTR"
+sysbus.canPeer HoldRtrReply true
+sysbus.mculink_vcom Inject "candump -n 2 can0 &"
 emulation RunFor "0.1"
+sysbus.mculink_vcom Inject "cansend can0 125#R4"
+emulation RunFor "0.15"
+# Send an ordinary Data frame while MB8 is held in RX_EMPTY awaiting 0x125 Data response!
+sysbus.mculink_vcom Inject "cansend can0 200#55667788"
+emulation RunFor "0.15"
+# Now release the same-ID remote Data response (0x125 AA BB CC DD) into the RTR-switched MB!
+sysbus.canPeer FlushRtrReplies
+emulation RunFor "0.25"
+
+# 5. Phase 3A-3: TX mailbox saturation backpressure (10 frames > 8 TX MBs, zero silent drops!)
+echo "STAGE_BEGIN_CAN_SATURATION"
+sysbus.mculink_vcom Inject "candump -n 10 can0 &"
+emulation RunFor "0.1"
+sysbus.can0 TxHold true
+sysbus.mculink_vcom Inject "cansend can0 400#01000000"
+emulation RunFor "0.05"
+sysbus.mculink_vcom Inject "cansend can0 402#02000000"
+emulation RunFor "0.05"
+sysbus.mculink_vcom Inject "cansend can0 404#03000000"
+emulation RunFor "0.05"
+sysbus.mculink_vcom Inject "cansend can0 406#04000000"
+emulation RunFor "0.05"
+sysbus.mculink_vcom Inject "cansend can0 408#05000000"
+emulation RunFor "0.05"
+sysbus.mculink_vcom Inject "cansend can0 40A#06000000"
+emulation RunFor "0.05"
+sysbus.mculink_vcom Inject "cansend can0 40C#07000000"
+emulation RunFor "0.05"
+sysbus.mculink_vcom Inject "cansend can0 40E#08000000"
+emulation RunFor "0.05"
+# Frames 9 & 10 exceed the 8 TX mailboxes and MUST block cleanly in background until flushed!
+sysbus.mculink_vcom Inject "cansend can0 410#09000000 &"
+emulation RunFor "0.08"
+sysbus.mculink_vcom Inject "cansend can0 412#0A000000 &"
+emulation RunFor "0.08"
+echo "PENDING_TX_COUNT_START"
+sysbus.can0 PendingTxCount
+sysbus.can0 FlushPendingTx
+emulation RunFor "0.4"
+
+# 6. Phase 3A-4: Negative-control-sensitive ifdown / DOWN suppress / ifup / UP recovery
+echo "STAGE_BEGIN_LIFECYCLE_DOWN"
+sysbus.mculink_vcom Inject "ifdown can0"
+emulation RunFor "0.15"
+sysbus.mculink_vcom Inject "ifconfig"
+emulation RunFor "0.15"
+sysbus.mculink_vcom Inject "cansend can0 320#BAD00001 &"
+emulation RunFor "0.2"
+
+echo "STAGE_BEGIN_LIFECYCLE_UP"
 sysbus.mculink_vcom Inject "ifup can0"
 emulation RunFor "0.2"
-sysbus.mculink_vcom Inject "candump -n 1 can0 &"
+sysbus.mculink_vcom Inject "ifconfig"
+emulation RunFor "0.15"
+# Capture both any held DOWN-stage TX (320->321) and fresh post-recovery TX (321->322)
+sysbus.mculink_vcom Inject "candump -n 2 can0 &"
 emulation RunFor "0.1"
 sysbus.mculink_vcom Inject "cansend can0 321#11223344"
-emulation RunFor "0.2"
+emulation RunFor "0.25"
 
-# 4. Verify Phase 2 sensors & heap still healthy under full Phase 3 stack
+# 7. Phase 2 sensors & heap regression under full Phase 3 stack
+echo "STAGE_BEGIN_SENSORS_HEAP"
 sysbus.lpi2c1.fxls8964af SetAccelerationRaw 250 -125 980
 sysbus.mculink_vcom Inject "uorb_listener -n 1 sensor_accel0"
 emulation RunFor "0.3"
@@ -76,6 +141,19 @@ quit
 """
 
 
+def extract_stage(raw: str, stage: str) -> str:
+    m = re.search(rf"(?m)^STAGE_BEGIN_{stage}\s*$", raw)
+    if not m:
+        return ""
+    rest = raw[m.end():]
+    nxt = re.search(r"(?m)^STAGE_BEGIN_[A-Z0-9_]+\s*$", rest)
+    return rest if not nxt else rest[:nxt.start()]
+
+
+def vcom_text(chunk: str) -> str:
+    return "\n".join(re.findall(r"VCOM>\s*(.*)", chunk))
+
+
 def main() -> int:
     if not ELF.exists():
         print(f"ERROR: ELF not found at {ELF}. Run ./scripts/build_mcxw72.sh full build first.")
@@ -86,47 +164,123 @@ def main() -> int:
         input=MONITOR_SCRIPT,
         text=True,
         capture_output=True,
-        timeout=120,
+        timeout=180,
     )
     out = proc.stdout + "\n" + proc.stderr
-    vcom = re.findall(r"VCOM>\s*(.*)", out)
+    vcom_all = re.findall(r"VCOM>\s*(.*)", out)
     peer_lines = re.findall(r"CAN_PEER>\s*(.*)", out)
-    text = "\n".join(vcom)
+    flex_lines = re.findall(r"CAN_FLEX>\s*(.*)", out)
+    text = "\n".join(vcom_all)
     peer_text = "\n".join(peer_lines)
+    flex_text = "\n".join(flex_lines)
 
     print("=== RENODE VCOM OUTPUT ===")
-    for line in vcom:
+    for line in vcom_all:
         print(" ", line)
     print("=== RENODE CAN_PEER OUTPUT ===")
     for line in peer_lines:
         print(" ", line)
+    if flex_lines:
+        print("=== RENODE CAN_FLEX RTR-MB EVENTS ===")
+        for line in flex_lines:
+            print(" ", line)
 
-    if not vcom:
+    if proc.returncode != 0:
+        print(f"ERROR: Renode exited with non-zero code {proc.returncode}")
+        return 1
+
+    if not vcom_all:
         print("ERROR: No VCOM output captured!")
         return 1
 
+    st_init = extract_stage(out, "INIT")
+    st_timer = vcom_text(extract_stage(out, "TIMER"))
+    st_std_ext = vcom_text(extract_stage(out, "CAN_STD_EXT"))
+    st_rtr = vcom_text(extract_stage(out, "CAN_RTR"))
+    st_sat_raw = extract_stage(out, "CAN_SATURATION")
+    st_sat = vcom_text(st_sat_raw)
+    st_down_raw = extract_stage(out, "LIFECYCLE_DOWN")
+    st_down = vcom_text(st_down_raw)
+    st_up = vcom_text(extract_stage(out, "LIFECYCLE_UP"))
+    st_sens = vcom_text(extract_stage(out, "SENSORS_HEAP"))
+
+    # Parse timer samples: verify timeleft drops mid-interval (< 80000 us) and nsignals reaches >= 3
+    timer_samples = re.findall(r"timeleft:\s*(\d+)\s+nsignals:\s*(\d+)", st_timer)
+    has_mid_countdown = any(0 < int(tl) < 80000 for tl, _ in timer_samples)
+    max_signals = max((int(ns) for _, ns in timer_samples), default=0)
+
+    # Parse PendingTxCount right before FlushPendingTx (must be 8 = all 8 TX MBs full!)
+    # Renode prints integers as hex (e.g. 0x00000008).
+    m_pend = re.search(
+        r"(?m)^PENDING_TX_COUNT_START\s*$.*?^\s*(0x[0-9a-fA-F]+|\d+)\s*$",
+        st_sat_raw, re.M | re.S,
+    )
+    pending_before_flush = int(m_pend.group(1), 0) if m_pend else -1
+
+    # Verify ALL 10 saturation frames (0x400..0x412 step 2 -> echoed 0x401..0x413)
+    sat_expected_ids = [0x400 + 2 * i for i in range(10)]
+    sat_peer_ok = all(
+        f"id=0x{cid:X} ext=False rtr=False len=4 data={i+1:02X}000000" in peer_text
+        for i, cid in enumerate(sat_expected_ids)
+    )
+    sat_rx_ok = all(
+        bool(re.search(rf"can0\s+{cid + 1:X}\s+\[4\]\s+{i+1:02X}\s+00\s+00\s+00", st_sat))
+        for i, cid in enumerate(sat_expected_ids)
+    )
+
+    # Parse free heap (must be > 190 KB)
+    m_free = re.search(r"\b(\d+)\s+(\d+)\s+(\d+)\s+\d+\s+\d+\s+\d+\s+\d+\s+Umem", st_sens)
+    free_bytes = int(m_free.group(3)) if m_free else 0
+
     checks = [
+        ("Renode subprocess exited cleanly (rc == 0)", proc.returncode == 0),
         ("NSH prompt (openvela>)", "openvela>" in text),
-        ("/dev/timer0 registered", "timer0" in text),
-        ("SocketCAN can0 UP in ifconfig", ("can0" in text) and ("UP" in text)),
-        ("LPTMR0 timer interrupt fired (nsignals >= 2 and Finished)",
-         ("Finished" in text) and bool(re.search(r"nsignals:\s*[2-9]\d*", text))),
+        ("D13 Green LED ON on bringup", "True" in st_init),
+        ("/dev/mtd0 and /dev/timer0 registered in full config",
+         ("mtd0" in vcom_text(st_init)) and ("timer0" in vcom_text(st_init))),
+        ("Initial SocketCAN can0 UP in ifconfig",
+         ("ifup can0...OK" in vcom_text(st_init)) and
+         bool(re.search(r"can0.*UP\s+mtu\s+16", vcom_text(st_init)))),
+        ("LPTMR0 timer interrupt fired (nsignals >= 3, mid-countdown observed, Finished)",
+         ("Finished" in st_timer) and (max_signals >= 3) and has_mid_countdown),
         ("CANHub peer received std frame 0x123 DEADBEEF",
-         "id=0x123 ext=False len=4 data=DEADBEEF" in peer_text),
+         "id=0x123 ext=False rtr=False len=4 data=DEADBEEF" in peer_text),
         ("CANHub peer received ext frame 0x12345678 CAFEBABE",
-         "id=0x12345678 ext=True len=4 data=CAFEBABE" in peer_text),
+         "id=0x12345678 ext=True rtr=False len=4 data=CAFEBABE" in peer_text),
         ("candump received echoed std frame 124 [4] DE AD BE EF",
-         bool(re.search(r"can0\s+124\s+\[4\]\s+DE\s+AD\s+BE\s+EF", text))),
+         bool(re.search(r"can0\s+124\s+\[4\]\s+DE\s+AD\s+BE\s+EF", st_std_ext))),
         ("candump received echoed ext frame 12345679 [4] CA FE BA BE",
-         bool(re.search(r"can0\s+12345679\s+\[4\]\s+CA\s+FE\s+BA\s+BE", text))),
-        ("candump received echoed RTR frame 126 [4] remote request",
-         bool(re.search(r"can0\s+126\s+\[4\]\s+remote request", text))),
-        ("ifdown/ifup can0 recovery echoed 322 [4] 11 22 33 44",
-         bool(re.search(r"can0\s+322\s+\[4\]\s+11\s+22\s+33\s+44", text))),
-        ("Phase 2 uORB sensor_accel0 healthy",
-         bool(re.search(r"x:\s*2\.3\d.*y:\s*-1\.1\d.*z:\s*9\.3\d", text))),
-        ("Phase 2 uORB sensor_light0 healthy",
-         bool(re.search(r"light:\s*500\.", text))),
+         bool(re.search(r"can0\s+12345679\s+\[4\]\s+CA\s+FE\s+BA\s+BE", st_std_ext))),
+        ("RTR TX->RX: concurrent ordinary TX (200->201) succeeded while RTR pending",
+         ("id=0x200 ext=False rtr=False len=4 data=55667788" in peer_text) and
+         bool(re.search(r"can0\s+201\s+\[4\]\s+55\s+66\s+77\s+88", st_rtr))),
+        ("RTR TX->RX: same-ID remote Data response delivered via RTR-switched MB (125 [4] AA BB CC DD)",
+         ("id=0x125 ext=False rtr=True len=4" in peer_text) and
+         ("RTR_RX_MB" in flex_text) and
+         bool(re.search(r"can0\s+125\s+\[4\]\s+AA\s+BB\s+CC\s+DD", st_rtr))),
+        ("TX saturation: all 8 TX mailboxes filled before flush (PendingTxCount == 8)",
+         pending_before_flush == 8),
+        ("TX saturation: all 10 frames delivered on bus with zero silent loss",
+         sat_peer_ok),
+        ("TX saturation: all 10 echoed frames received by candump",
+         sat_rx_ok),
+        ("Lifecycle DOWN: ifdown can0 succeeded and ifconfig reports DOWN",
+         ("ifdown can0...OK" in st_down) and
+         bool(re.search(r"can0.*DOWN\s+mtu\s+16", st_down))),
+        ("Lifecycle DOWN: cansend 0x320 suppressed while DOWN (not seen on bus during DOWN)",
+         ("id=0x320" not in st_down_raw) and ("cansend can0 320#BAD00001 &" in st_down)),
+        ("Lifecycle UP: second ifup can0 succeeded and ifconfig reports UP",
+         ("ifup can0...OK" in st_up) and
+         bool(re.search(r"can0.*UP\s+mtu\s+16", st_up))),
+        ("Lifecycle UP: post-recovery bidirectional echo 321 -> 322 [4] 11 22 33 44",
+         ("id=0x321 ext=False rtr=False len=4 data=11223344" in peer_text) and
+         bool(re.search(r"can0\s+322\s+\[4\]\s+11\s+22\s+33\s+44", st_up))),
+        ("Phase 2 uORB sensor_accel0 healthy under full config",
+         bool(re.search(r"x:\s*2\.3\d.*y:\s*-1\.1\d.*z:\s*9\.3\d", st_sens))),
+        ("Phase 2 uORB sensor_light0 healthy under full config",
+         bool(re.search(r"light:\s*500\.", st_sens))),
+        ("Heap healthy under full config (free > 190 KB)",
+         free_bytes > 190000),
     ]
 
     print("\n=== PHASE 3 VERIFICATION SUMMARY ===")
@@ -137,9 +291,10 @@ def main() -> int:
             failed += 1
 
     if failed:
+        print(f"\nFAILED: {failed}/{len(checks)} checks failed (PendingTxCount={pending_before_flush}, free={free_bytes})")
         return 1
 
-    print("\nALL PHASE 3 CHECKS PASSED!")
+    print(f"\nALL {len(checks)}/{len(checks)} PHASE 3 CHECKS PASSED! (PendingTxCount={pending_before_flush}, free={free_bytes} B)")
     return 0
 
 

@@ -138,11 +138,11 @@ static void mcxw72_lpi2c_hw_init(uintptr_t base)
 
   putreg32(0u, base + LPI2C_MCFGR1_OFF);
 
-  /* 12 MHz source clock -> ~100 kHz standard mode:
-   * CLKLO=59, CLKHI=55, SETHOLD=28, DATAVD=25
+  /* 6 MHz source clock (96 MHz FIRC / 16) -> ~100 kHz standard mode:
+   * CLKLO=29 (5.0 us), CLKHI=27 (4.67 us), SETHOLD=14, DATAVD=12
    */
 
-  putreg32((25u << 24) | (28u << 16) | (55u << 8) | 59u,
+  putreg32((12u << 24) | (14u << 16) | (27u << 8) | 29u,
            base + LPI2C_MCCR0_OFF);
   putreg32(0u, base + LPI2C_MFCR_OFF);
   putreg32(LPI2C_MSR_W1C_MASK, base + LPI2C_MSR_OFF);

@@ -115,18 +115,18 @@ ccm32k: Python.PythonPeripheral @ {
     script: '''
 if request.IsInit:
     regs = {
-        0x00: 0x00000001,  # FRO32K_CTRL
-        0x08: 0x00000001,  # OSC32K_CTRL
-        0x0C: 0x00000007,  # STATUS: FRO32K_ACTIVE | OSC32K_ACTIVE | CLOCK_DET
-        0x1C: 0x00000007,  # CGC32K
+        0x00: 0x00000000,  # FRO32K_CTRL
+        0x08: 0x790744E1,  # OSC32K_CTRL (OSC32K enabled with XTAL trim)
+        0x0C: 0x00000005,  # STATUS: OSC32K_ACTIVE (bit 0) | CLOCK_DET (bit 2)
+        0x1C: 0x0000003F,  # CGC32K
     }
 elif request.IsWrite:
     regs[request.Offset] = request.Value
     status = 0
     if regs.get(0x00, 0) & 1:
-        status |= 0x01  # FRO32K_ACTIVE
+        status |= 0x02  # FRO32K_ACTIVE (bit 1)
     if regs.get(0x08, 0) & 1:
-        status |= 0x06  # OSC32K_ACTIVE | READY
+        status |= 0x05  # OSC32K_ACTIVE (bit 0) | CLOCK_DET (bit 2)
     regs[0x0C] = status
 elif request.IsRead:
     request.Value = regs.get(request.Offset, 0)

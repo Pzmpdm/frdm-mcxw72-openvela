@@ -11,19 +11,19 @@
 #include "hardware/mcxw72_memorymap.h"
 #include "mcxw72_clock.h"
 
-static bool g_clock_ready = false;
-
-static void mcxw72_wdog_disable(uintptr_t base)
+static int mcxw72_wdog_disable(uintptr_t base)
 {
   uint32_t cs;
   uint32_t timeout;
+  bool ulk_ok = false;
+  bool rcs_ok = false;
 
   /* NXP WDOG32 disable sequence (matches MCXW727C SystemInit):
    * 1. Unlock via 32-bit or 16-bit CNT sequence per CMD32EN
    * 2. Wait for CS.ULK (bit 11) == 1
    * 3. Write TOVAL FIRST (writing CS commits and immediately relocks WDOG32!)
    * 4. Write CS with EN=0, UPDATE=1, CMD32EN=1
-   * 5. Wait for CS.RCS (bit 10) == 1
+   * 5. Wait for CS.RCS (bit 10) == 1 and verify CS.EN == 0
    */
 
   if ((getreg32(base + MCXW72_WDOG_CS_OFFSET) & (1u << 13)) != 0u)
@@ -37,10 +37,19 @@ static void mcxw72_wdog_disable(uintptr_t base)
     }
 
   timeout = 500000u;
-  while (((getreg32(base + MCXW72_WDOG_CS_OFFSET) & (1u << 11)) == 0u) &&
-         timeout > 0u)
+  while (timeout > 0u)
     {
+      if ((getreg32(base + MCXW72_WDOG_CS_OFFSET) & (1u << 11)) != 0u)
+        {
+          ulk_ok = true;
+          break;
+        }
       timeout--;
+    }
+
+  if (!ulk_ok)
+    {
+      return -ETIMEDOUT;
     }
 
   putreg32(0xFFFFu, base + MCXW72_WDOG_TOVAL_OFFSET);
@@ -51,11 +60,27 @@ static void mcxw72_wdog_disable(uintptr_t base)
   putreg32(cs, base + MCXW72_WDOG_CS_OFFSET);
 
   timeout = 500000u;
-  while (((getreg32(base + MCXW72_WDOG_CS_OFFSET) & (1u << 10)) == 0u) &&
-         timeout > 0u)
+  while (timeout > 0u)
     {
+      if ((getreg32(base + MCXW72_WDOG_CS_OFFSET) & (1u << 10)) != 0u)
+        {
+          rcs_ok = true;
+          break;
+        }
       timeout--;
     }
+
+  if (!rcs_ok)
+    {
+      return -ETIMEDOUT;
+    }
+
+  if ((getreg32(base + MCXW72_WDOG_CS_OFFSET) & MCXW72_WDOG_CS_EN) != 0u)
+    {
+      return -EIO;
+    }
+
+  return OK;
 }
 
 void mcxw72_mrcc_enable(uint32_t mrcc_offset)
@@ -96,13 +121,17 @@ void mcxw72_port_set_pcr(uint32_t port_base, uint32_t pin, uint32_t pcr_val)
 int mcxw72_clock_init(void)
 {
   uint32_t timeout;
-
-  g_clock_ready = false;
+  bool ready;
+  int ret;
 
   /* Disable WDOG0 early (WDOG1 is clock-gated off at reset; touching it
    * without MRCC clock causes a precise BusFault on real MCXW727C silicon). */
 
-  mcxw72_wdog_disable(MCXW72_WDOG0_BASE);
+  ret = mcxw72_wdog_disable(MCXW72_WDOG0_BASE);
+  if (ret < 0)
+    {
+      return ret;
+    }
 
   /* Configure FIRC for 96 MHz core clock and keep peripheral clock outputs
    * (FIRC_SCLK/FCLK/TCLK_PERIPH_EN = bits [10:8]) enabled for MRCC0. */
@@ -116,12 +145,20 @@ int mcxw72_clock_init(void)
               MCXW72_SCG_FIRCCSR_EN | MCXW72_SCG_FIRCCSR_PERIPH_EN);
 
   timeout = 500000u;
-  while ((getreg32(MCXW72_SCG_FIRCCSR) & MCXW72_SCG_FIRCCSR_VLD) == 0u)
+  ready = false;
+  while (timeout > 0u)
     {
-      if (--timeout == 0u)
+      if ((getreg32(MCXW72_SCG_FIRCCSR) & MCXW72_SCG_FIRCCSR_VLD) != 0u)
         {
-          return -ETIMEDOUT;
+          ready = true;
+          break;
         }
+      timeout--;
+    }
+
+  if (!ready)
+    {
+      return -ETIMEDOUT;
     }
 
   /* Select FIRC as system clock (DIVCORE=0 -> /1 = 96MHz, DIVSLOW=3 -> /4 = 24MHz) */
@@ -130,20 +167,32 @@ int mcxw72_clock_init(void)
            MCXW72_SCG_RCCR);
 
   timeout = 500000u;
-  while (((getreg32(MCXW72_SCG_CSR) & MCXW72_SCG_CSR_SCS_MASK) >>
-          MCXW72_SCG_CSR_SCS_SHIFT) != MCXW72_SCG_SCS_FIRC)
+  ready = false;
+  while (timeout > 0u)
     {
-      if (--timeout == 0u)
+      if (((getreg32(MCXW72_SCG_CSR) & MCXW72_SCG_CSR_SCS_MASK) >>
+           MCXW72_SCG_CSR_SCS_SHIFT) == MCXW72_SCG_SCS_FIRC)
         {
-          return -ETIMEDOUT;
+          ready = true;
+          break;
         }
+      timeout--;
     }
 
-  g_clock_ready = true;
+  if (!ready)
+    {
+      return -ETIMEDOUT;
+    }
+
   return OK;
 }
 
 bool mcxw72_clock_is_ready(void)
 {
-  return g_clock_ready;
+  /* Derive readiness directly from SCG0 hardware registers so it remains
+   * valid across pre-BSS early startup and runtime queries. */
+
+  return ((getreg32(MCXW72_SCG_FIRCCSR) & MCXW72_SCG_FIRCCSR_VLD) != 0u) &&
+         (((getreg32(MCXW72_SCG_CSR) & MCXW72_SCG_CSR_SCS_MASK) >>
+           MCXW72_SCG_CSR_SCS_SHIFT) == MCXW72_SCG_SCS_FIRC);
 }

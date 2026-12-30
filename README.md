@@ -10,7 +10,7 @@ Implemented cleanly out-of-tree under `vendor/nxp/` using openvela's `CONFIG_ARC
 - [x] **Phase 1**: MCXW727C chip bring-up (`SCG0` 96 MHz FIRC, `MRCC0`, 78 external IRQs, SysTick, interrupt-driven `LPUART1` console) + `frdm-mcxw72:nsh` verified in Renode.
 - [x] **Phase 2A**: `PORT` + `RGPIO` (D13 RGB LED / D14 / SW2–SW4 with real RGPIO edge IRQs via `/dev/userleds` & `/dev/buttons`), `LPSPI1` + `MX25R6435F` 8 MB SPI NOR Flash MTD (`/dev/mtd0`) + **LittleFS** safe auto-mount at `/data` (never auto-formats on boot by default).
 - [x] **Phase 2B**: `LPI2C1` (`/dev/i2c1`) + `FXLS8964AF` accelerometer/temperature driver integrated with **openvela uORB** (`/dev/uorb/sensor_accel0`), plus `LPADC0` (offset + gain calibration) + `VREF0` ambient light sensor (`ALS-PT19`, `/dev/uorb/sensor_light0`).
-- [x] **Phase 3**: `FlexCAN0` SocketCAN driver (`can0`, `PTC4`/`PTC5` ALT3, 500 kbps, Standard 11-bit + Extended 29-bit + RTR frames, `ifup`/`ifdown`/`ifconfig`/`cansend`/`candump`) + `LPTMR0` 32.768 kHz hardware timer lower-half (`/dev/timer0` + `timer`) in `frdm-mcxw72:full`, verified end-to-end in Renode (`33/33 PASS`) **and on real FRDM-MCXW72 hardware** (NXP ROM boot vector table `mcxw72_vectors.c`, WDOG32 disable, 96 MHz FIRC + MRCC clocks, `/dev/userleds`, `/dev/buttons`, `/dev/mtd0` 8 MB `MX25R6435F`, `/dev/i2c1` `FXLS8964AF @ 0x19` uORB accel/temp, calibrated `LPADC0` `ALS-PT19` uORB light, 32.768 kHz `LPTMR0` `/dev/timer0`, and `FlexCAN0` `can0`).
+- [x] **Phase 3**: `FlexCAN0` SocketCAN driver (`can0`, `PTC4`/`PTC5` ALT3, 500 kbps, Standard 11-bit + Extended 29-bit + RTR TX→RX mailbox ownership + TX backpressure, `ifup`/`ifdown`/`ifconfig`/`cansend`/`candump`) + `LPTMR0` 32.768 kHz hardware timer lower-half (`/dev/timer0` + `timer`) in `frdm-mcxw72:full`, verified end-to-end in Renode (`43/43 PASS`: Phase 1 `7/7`, Phase 2 `14/14`, Phase 3 `22/22`) **and on real FRDM-MCXW72 hardware** (`11/11 PASS` via `scripts/verify_hardware_mcxw72.py`; see [docs/HARDWARE_VERIFICATION.md](docs/HARDWARE_VERIFICATION.md)).
 
 ## Quick Start
 
@@ -30,6 +30,9 @@ python3 renode/verify_openvela_phase3.py
 
 # 4. Safe flash to FRDM-MCXW72 via MCU-Link (preserves NBU @ 0x48800000, readback verified)
 ./scripts/flash_mcxw72.sh out/frdm_mcxw72_full/nuttx.bin
+
+# 5. Run reproducible non-destructive real-hardware verification over VCOM
+.venv/bin/python scripts/verify_hardware_mcxw72.py
 ```
 
 ## First-Time LittleFS Initialization (Safe by Default)

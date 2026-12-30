@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Reproducible real-hardware smoke & regression test for FRDM-MCXW72 openvela.
+
+Connects to the board's MCU-Link VCOM serial console (115200 8N1) and verifies:
+  1. NSH prompt & uname -a (frdm-mcxw72)
+  2. All /dev nodes (mtd0, timer0, userleds, buttons, i2c1, uorb/*)
+  3. LPI2C1 100 kHz scan detecting real FXLS8964AF @ 0x19
+  4. uORB sensor_accel0 (real gravity magnitude ~9.8 m/s^2) and sensor_light0 (LPADC0)
+  5. LPTMR0 32.768 kHz hardware timer (/dev/timer0) interrupt callbacks & Finished
+  6. FlexCAN0 SocketCAN can0 lifecycle (UP -> DOWN -> UP via ifup/ifdown/ifconfig)
+  7. Free heap > 180 KB
+  8. 5-second continuous stability (no WDOG0 reset, monotonic uptime)
+
+Non-destructive: NEVER formats /dev/mtd0 and NEVER touches NBU flash @ 0x48800000.
+"""
+
+import argparse
+import glob
+import math
+import re
+import sys
+import time
+from pathlib import Path
+
+try:
+    import serial
+except ImportError:
+    print("ERROR: pyserial is required. Run with .venv/bin/python.", file=sys.stderr)
+    sys.exit(2)
+
+
+def find_default_port() -> str:
+    ports = sorted(glob.glob("/dev/cu.usbmodem*"))
+    return ports[0] if ports else ""
+
+
+def send_cmd(ser: "serial.Serial", cmd: str, wait_s: float = 0.6) -> str:
+    ser.reset_input_buffer()
+    ser.write((cmd + "\r\n").encode("ascii"))
+    ser.flush()
+    deadline = time.monotonic() + wait_s
+    chunks = []
+    while time.monotonic() < deadline:
+        n = ser.in_waiting
+        if n > 0:
+            chunks.append(ser.read(n).decode("utf-8", errors="replace"))
+        else:
+            time.sleep(0.02)
+    return "".join(chunks)
+
+
+def parse_uptime_seconds(text: str) -> int:
+    # NuttX uptime format: "00:00:12 up 0 days,  0:00:12, ..." or "up  0:00:12"
+    m = re.search(r"(\d+):(\d{2}):(\d{2})", text)
+    if not m:
+        return -1
+    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="FRDM-MCXW72 real-hardware verification")
+    ap.add_argument("--port", default=find_default_port(), help="VCOM serial port")
+    ap.add_argument("--baud", type=int, default=115200, help="Baud rate (default 115200)")
+    ap.add_argument("--log", type=Path, default=None, help="Optional path to save raw transcript")
+    args = ap.parse_args()
+
+    if not args.port:
+        print("ERROR: No /dev/cu.usbmodem* serial port found. Pass --port explicitly.", file=sys.stderr)
+        return 2
+
+    transcript = []
+
+    def run(cmd: str, wait_s: float = 0.6) -> str:
+        out = send_cmd(ser, cmd, wait_s)
+        transcript.append(f"### CMD: {cmd}\n{out.strip()}\n")
+        return out
+
+    with serial.Serial(args.port, args.baud, timeout=0.2) as ser:
+        # Wake prompt cleanly
+        ser.write(b"\r\n\r\n")
+        time.sleep(0.3)
+        ser.reset_input_buffer()
+
+        out_prompt = run("", 0.3)
+        out_uname = run("uname -a", 0.5)
+        out_up1 = run("uptime", 0.5)
+        out_dev = run("ls /dev", 0.6)
+        out_uorb = run("ls /dev/uorb", 0.5)
+        out_i2c = run("i2c dev -b 1 0x18 0x1a", 0.8)
+        out_accel = run("uorb_listener -n 1 sensor_accel0", 1.2)
+        out_light = run("uorb_listener -n 1 sensor_light0", 1.2)
+        out_timer = run("timer -d /dev/timer0", 1.5)
+        out_can_up1 = run("ifup can0", 0.6)
+        out_if_up1 = run("ifconfig", 0.6)
+        out_can_down = run("ifdown can0", 0.6)
+        out_if_down = run("ifconfig", 0.6)
+        out_can_up2 = run("ifup can0", 0.6)
+        out_if_up2 = run("ifconfig", 0.6)
+        out_free = run("free", 0.6)
+
+        # Wait so total elapsed between uptime1 and uptime2 is >= 5s (verifies WDOG0 disabled)
+        time.sleep(1.5)
+        out_up2 = run("uptime", 0.5)
+
+    raw_log = "\n".join(transcript)
+    print(raw_log)
+    if args.log:
+        args.log.parent.mkdir(parents=True, exist_ok=True)
+        args.log.write_text(raw_log, encoding="utf-8")
+
+    # Parse measurements
+    m_acc = re.search(
+        r"x:([+-]?\d+\.\d+),y:([+-]?\d+\.\d+),z:([+-]?\d+\.\d+),temperature:([+-]?\d+\.\d+)",
+        out_accel,
+    )
+    accel_ok = False
+    accel_mag = 0.0
+    if m_acc:
+        ax, ay, az, temp = map(float, m_acc.groups())
+        accel_mag = math.sqrt(ax * ax + ay * ay + az * az)
+        accel_ok = (7.0 <= accel_mag <= 13.0) and (5.0 <= temp <= 65.0)
+
+    m_light = re.search(r"light:([+-]?\d+\.\d+)", out_light)
+    light_ok = (m_light is not None) and (float(m_light.group(1)) >= 0.0) and ("received Message:1/1" in out_light)
+
+    timer_samples = re.findall(r"timeleft:\s*(\d+)\s+nsignals:\s*(\d+)", out_timer)
+    max_signals = max((int(ns) for _, ns in timer_samples), default=0)
+    timer_ok = ("Finished" in out_timer) and (max_signals >= 3)
+
+    m_free = re.search(r"\b(\d+)\s+(\d+)\s+(\d+)\s+\d+\s+\d+\s+\d+\s+\d+\s+Umem", out_free)
+    free_bytes = int(m_free.group(3)) if m_free else 0
+
+    t1 = parse_uptime_seconds(out_up1)
+    t2 = parse_uptime_seconds(out_up2)
+    uptime_delta = (t2 - t1) if (t1 >= 0 and t2 >= 0) else -1
+
+    checks = [
+        ("NSH prompt (openvela>)", "openvela>" in out_prompt or "openvela>" in out_uname),
+        ("uname reports NuttX on frdm-mcxw72", ("NuttX" in out_uname) and ("frdm-mcxw72" in out_uname)),
+        ("/dev nodes registered (mtd0, timer0, userleds, buttons, i2c1, uorb)",
+         all(k in out_dev for k in ("mtd0", "timer0", "userleds", "buttons", "i2c1", "uorb"))),
+        ("/dev/uorb sensors registered (sensor_accel0, sensor_light0)",
+         ("sensor_accel0" in out_uorb) and ("sensor_light0" in out_uorb)),
+        ("LPI2C1 100 kHz scan detects real FXLS8964AF @ 0x19",
+         bool(re.search(r"(?m)^10:.*\b19\b", out_i2c))),
+        (f"uORB sensor_accel0 valid 1g vector (|a|={accel_mag:.2f} m/s^2)", accel_ok),
+        ("uORB sensor_light0 valid LPADC0 lux reading", light_ok),
+        (f"LPTMR0 /dev/timer0 interrupts fired (nsignals={max_signals}, Finished)", timer_ok),
+        ("FlexCAN0 can0 UP -> DOWN -> UP lifecycle",
+         ("ifup can0...OK" in out_can_up1) and
+         bool(re.search(r"can0.*UP\s+mtu\s+16", out_if_up1)) and
+         ("ifdown can0...OK" in out_can_down) and
+         bool(re.search(r"can0.*DOWN\s+mtu\s+16", out_if_down)) and
+         ("ifup can0...OK" in out_can_up2) and
+         bool(re.search(r"can0.*UP\s+mtu\s+16", out_if_up2))),
+        (f"Heap healthy (free={free_bytes} B > 180000 B)", free_bytes > 180000),
+        (f"No WDOG0 reset (monotonic uptime delta={uptime_delta}s >= 5s)", uptime_delta >= 5),
+    ]
+
+    print("\n=== REAL-HARDWARE VERIFICATION SUMMARY ===")
+    failed = 0
+    for name, ok in checks:
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}")
+        if not ok:
+            failed += 1
+
+    if failed:
+        print(f"\nFAILED: {failed}/{len(checks)} hardware checks failed")
+        return 1
+
+    print(f"\nALL {len(checks)}/{len(checks)} REAL-HARDWARE CHECKS PASSED!")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
