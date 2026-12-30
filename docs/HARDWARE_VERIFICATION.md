@@ -7,7 +7,7 @@ Reproducible real-silicon verification record for the **openvela (Apache NuttX)*
 - **Board**: NXP FRDM-MCXW72 (`MCXW727CMFTBT`, Cortex-M33 r0p4, `VTref = 3.300 V`)
 - **Debug Probe**: On-board MCU-Link (SEGGER J-Link MCU-Link V1, `S/N: 1063531518`, SWD @ `4000 kHz`, device `MCXW727C_M33_0`)
 - **Console**: `/dev/cu.usbmodem0010635315181` (`LPUART1`, `115200 8N1`)
-- **Firmware Artifact**: `out/frdm_mcxw72_full/nuttx.bin` (`311,628` bytes, SHA-256 `06c6a515b95319d52d893adbd18f8b534630f2095d0998b57c2c4c1d440d2408`)
+- **Firmware Artifact**: `out/frdm_mcxw72_full/nuttx.bin` (`314,352` bytes, SHA-256 `955dc84a9ca5271b5708cab30e1f8ef3b139ed9554e6ae28fb0b4665331b3adc`)
 - **Flash Safety**: Flashed strictly to CM33_0 application region (`0x00000000`, `loadbin` + `verifybin` verified byte-for-byte). No mass-erase executed; factory NBU radio firmware (`0x48800000`) and external SPI NOR Flash (`/dev/mtd0`) contents untouched.
 
 ## Reproduction Commands
@@ -34,11 +34,11 @@ Reproducible real-silicon verification record for the **openvela (Apache NuttX)*
 | 3 | `/dev` device nodes | `buttons`, `console`, `i2c1`, `mtd0` (`MX25R6435F` 8 MB), `null`, `timer0`, `ttyS0`, `uorb/`, `usensor`, `userleds`, `zero` | PASS |
 | 4 | `/dev/uorb` topics | `sensor_accel0`, `sensor_light0` | PASS |
 | 5 | `LPI2C1` 100 kHz scan | `i2c dev -b 1 0x18 0x1a` detected `0x19` (`FXLS8964AF`) | PASS |
-| 6 | `uORB sensor_accel0` | `x:-0.488, y:-0.364, z:-9.136 m/s^2` (`|a|=9.16 m/s^2`), `temperature:26.0 °C` (`1/1`) | PASS |
-| 7 | `uORB sensor_light0` | `LPADC0` + `ALS-PT19`: `light:89.998 lux` (`1/1`) | PASS |
-| 8 | `LPTMR0 /dev/timer0` | 32.768 kHz XTAL (`CCM32K_STATUS == 0x05`), 3 signals (`timeleft: 49041 / 40740 / 42266 us`), `Finished` | PASS |
-| 9 | `FlexCAN0 can0` lifecycle | `ifup can0...OK` (`UP`) -> `ifdown can0...OK` (`DOWN`) -> `ifup can0...OK` (`UP`), zero faults | PASS |
-| 10 | Free heap | `201,896 B` free / `212,368 B` total (`10,472 B` used) | PASS |
-| 11 | WDOG0 stability | Continuous `uptime 00:00:03 -> 00:00:15` (+12 s monotonic, zero watchdog resets) | PASS |
+| 6 | `uORB sensor_accel0` | `x:-0.594, y:-0.795, z:-9.098 m/s^2` (`|a|=9.15 m/s^2`), `temperature:26.0 °C` (`1/1`) | PASS |
+| 7 | `uORB sensor_light0` | `LPADC0` + `ALS-PT19`: `light:113.283 lux` (`1/1`) | PASS |
+| 8 | `LPTMR0 /dev/timer0` | 32.768 kHz XTAL (`CCM32K_STATUS == 0x05`, verified via J-Link `mem32 0x4001F00C = 0x00000005`), 3 signals (`timeleft: 42053 / 43609 / 45196 us`), `Finished` | PASS |
+| 9 | `FlexCAN0 can0` lifecycle | `ifup can0...OK` (`UP`) -> `ifdown can0...OK` (`DOWN`) -> `ifup can0...OK` (`UP`), per-interface `NETDEV_STATISTICS` active, zero faults | PASS |
+| 10 | Free heap | `200,008 B` free / `210,480 B` total (`10,472 B` used) | PASS |
+| 11 | WDOG0 stability | Monotonic `cat /proc/uptime`: `3.28 s -> 15.67 s` (`+12.39 s`, zero boot banners / watchdog resets) | PASS |
 
-> **Scope note**: On-board `FlexCAN0` bidirectional CAN frame exchange requires an external CAN bus transceiver/peer on `J6` (`CANH`/`CANL`); controller bring-up and `UP -> DOWN -> UP` register lifecycle are verified on physical silicon, while full multi-frame bidirectional Standard/Extended/RTR/saturation bus exchange is verified deterministically against an external `CANEchoPeer` in `renode/verify_openvela_phase3.py` (`22/22 PASS`).
+> **Scope note**: On-board `FlexCAN0` bidirectional CAN frame exchange requires an external CAN bus transceiver/peer on `J6` (`CANH`/`CANL`); controller bring-up and `UP -> DOWN -> UP` register lifecycle are verified on physical silicon, while full multi-frame bidirectional Standard/Extended/RTR/exhaustion/saturation/freeze-rollback CAN bus exchange is verified deterministically against an external `CANEchoPeer` in `renode/verify_openvela_phase3.py` (`24/24 PASS`, `45/45` across all 3 phases).

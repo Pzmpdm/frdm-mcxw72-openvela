@@ -30,6 +30,12 @@ namespace Antmicro.Renode.Peripherals.CAN
             }
         }
 
+        public void ClearRtrReplies()
+        {
+            HoldRtrReply = false;
+            deferredRtrReplies.Clear();
+        }
+
         public uint ReadDoubleWord(long offset) => 0;
 
         public void WriteDoubleWord(long offset, uint value)

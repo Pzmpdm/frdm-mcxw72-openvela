@@ -76,6 +76,32 @@ emulation RunFor "0.15"
 sysbus.canPeer FlushRtrReplies
 emulation RunFor "0.25"
 
+# 4b. Phase 3A-2b (R2-01): 8 unanswered RTRs must NOT permanently exhaust TX capacity
+echo "STAGE_BEGIN_CAN_RTR_EXHAUST"
+sysbus.canPeer HoldRtrReply true
+sysbus.mculink_vcom Inject "cansend can0 120#R4"
+emulation RunFor "0.04"
+sysbus.mculink_vcom Inject "cansend can0 121#R4"
+emulation RunFor "0.04"
+sysbus.mculink_vcom Inject "cansend can0 122#R4"
+emulation RunFor "0.04"
+sysbus.mculink_vcom Inject "cansend can0 123#R4"
+emulation RunFor "0.04"
+sysbus.mculink_vcom Inject "cansend can0 124#R4"
+emulation RunFor "0.04"
+sysbus.mculink_vcom Inject "cansend can0 125#R4"
+emulation RunFor "0.04"
+sysbus.mculink_vcom Inject "cansend can0 126#R4"
+emulation RunFor "0.04"
+sysbus.mculink_vcom Inject "cansend can0 127#R4"
+emulation RunFor "0.04"
+sysbus.mculink_vcom Inject "candump -n 1 can0 &"
+emulation RunFor "0.05"
+# Ordinary Data TX MUST succeed automatically after bounded RTR timeout reclamation (without replies!)
+sysbus.mculink_vcom Inject "cansend can0 300#AABBCCDD &"
+emulation RunFor "0.8"
+sysbus.canPeer ClearRtrReplies
+
 # 5. Phase 3A-3: TX mailbox saturation backpressure (10 frames > 8 TX MBs, zero silent drops!)
 echo "STAGE_BEGIN_CAN_SATURATION"
 sysbus.mculink_vcom Inject "candump -n 10 can0 &"
@@ -107,22 +133,36 @@ sysbus.can0 PendingTxCount
 sysbus.can0 FlushPendingTx
 emulation RunFor "0.4"
 
-# 6. Phase 3A-4: Negative-control-sensitive ifdown / DOWN suppress / ifup / UP recovery
+# 6a. Phase 3A-4a (R2-03): Failed ifdown freeze timeout must roll back cleanly to operational UP
+echo "STAGE_BEGIN_IFDOWN_ROLLBACK"
+sysbus.can0 FailFreezeAck true
+sysbus.mculink_vcom Inject "ifdown can0"
+emulation RunFor "0.2"
+sysbus.mculink_vcom Inject "ifconfig"
+emulation RunFor "0.15"
+sysbus.can0 FailFreezeAck false
+sysbus.mculink_vcom Inject "candump -n 1 can0 &"
+emulation RunFor "0.1"
+sysbus.mculink_vcom Inject "cansend can0 310#FEEDBEEF"
+emulation RunFor "0.2"
+
+# 6b. Phase 3A-4b (M-03 / R2-02): Negative-control-sensitive ifdown / DOWN rejection / ifup / recovery
 echo "STAGE_BEGIN_LIFECYCLE_DOWN"
 sysbus.mculink_vcom Inject "ifdown can0"
 emulation RunFor "0.15"
 sysbus.mculink_vcom Inject "ifconfig"
 emulation RunFor "0.15"
-sysbus.mculink_vcom Inject "cansend can0 320#BAD00001 &"
+sysbus.mculink_vcom Inject "cansend can0 320#BAD00001"
 emulation RunFor "0.2"
+sysbus.mculink_vcom Inject "echo DOWN_TX_RC=$?"
+emulation RunFor "0.1"
 
 echo "STAGE_BEGIN_LIFECYCLE_UP"
 sysbus.mculink_vcom Inject "ifup can0"
 emulation RunFor "0.2"
 sysbus.mculink_vcom Inject "ifconfig"
 emulation RunFor "0.15"
-# Capture both any held DOWN-stage TX (320->321) and fresh post-recovery TX (321->322)
-sysbus.mculink_vcom Inject "candump -n 2 can0 &"
+sysbus.mculink_vcom Inject "candump -n 1 can0 &"
 emulation RunFor "0.1"
 sysbus.mculink_vcom Inject "cansend can0 321#11223344"
 emulation RunFor "0.25"
@@ -197,12 +237,18 @@ def main() -> int:
     st_timer = vcom_text(extract_stage(out, "TIMER"))
     st_std_ext = vcom_text(extract_stage(out, "CAN_STD_EXT"))
     st_rtr = vcom_text(extract_stage(out, "CAN_RTR"))
+    st_rtr_ex = vcom_text(extract_stage(out, "CAN_RTR_EXHAUST"))
     st_sat_raw = extract_stage(out, "CAN_SATURATION")
     st_sat = vcom_text(st_sat_raw)
+    st_rollback = vcom_text(extract_stage(out, "IFDOWN_ROLLBACK"))
     st_down_raw = extract_stage(out, "LIFECYCLE_DOWN")
     st_down = vcom_text(st_down_raw)
     st_up = vcom_text(extract_stage(out, "LIFECYCLE_UP"))
     st_sens = vcom_text(extract_stage(out, "SENSORS_HEAP"))
+
+    # Parse DOWN-stage cansend return code (must be non-zero)
+    m_down_rc = re.search(r"DOWN_TX_RC=(\d+)", st_down)
+    down_tx_rc = int(m_down_rc.group(1)) if m_down_rc else 0
 
     # Parse timer samples: verify timeleft drops mid-interval (< 80000 us) and nsignals reaches >= 3
     timer_samples = re.findall(r"timeleft:\s*(\d+)\s+nsignals:\s*(\d+)", st_timer)
@@ -258,17 +304,26 @@ def main() -> int:
          ("id=0x125 ext=False rtr=True len=4" in peer_text) and
          ("RTR_RX_MB" in flex_text) and
          bool(re.search(r"can0\s+125\s+\[4\]\s+AA\s+BB\s+CC\s+DD", st_rtr))),
+        ("RTR exhaustion (R2-01): 8 unanswered RTRs reclaimed automatically & ordinary TX 300->301 succeeded",
+         all(f"id=0x{0x120 + i:X} ext=False rtr=True len=4" in peer_text for i in range(8)) and
+         ("id=0x300 ext=False rtr=False len=4 data=AABBCCDD" in peer_text) and
+         bool(re.search(r"can0\s+301\s+\[4\]\s+AA\s+BB\s+CC\s+DD", st_rtr_ex))),
         ("TX saturation: all 8 TX mailboxes filled before flush (PendingTxCount == 8)",
          pending_before_flush == 8),
         ("TX saturation: all 10 frames delivered on bus with zero silent loss",
          sat_peer_ok),
         ("TX saturation: all 10 echoed frames received by candump",
          sat_rx_ok),
+        ("Failed ifdown rollback (R2-03): freeze timeout retains UP & immediate 310->311 TX works without ifup",
+         ("ifdown can0...OK" not in st_rollback) and
+         bool(re.search(r"can0.*UP\s+mtu\s+16", st_rollback)) and
+         ("id=0x310 ext=False rtr=False len=4 data=FEEDBEEF" in peer_text) and
+         bool(re.search(r"can0\s+311\s+\[4\]\s+FE\s+ED\s+BE\s+EF", st_rollback))),
         ("Lifecycle DOWN: ifdown can0 succeeded and ifconfig reports DOWN",
          ("ifdown can0...OK" in st_down) and
          bool(re.search(r"can0.*DOWN\s+mtu\s+16", st_down))),
-        ("Lifecycle DOWN: cansend 0x320 suppressed while DOWN (not seen on bus during DOWN)",
-         ("id=0x320" not in st_down_raw) and ("cansend can0 320#BAD00001 &" in st_down)),
+        ("Lifecycle DOWN (R2-02): cansend 0x320 rejected with write error & non-zero rc, NEVER escapes onto bus",
+         ("write:" in st_down) and (down_tx_rc != 0) and ("id=0x320" not in peer_text)),
         ("Lifecycle UP: second ifup can0 succeeded and ifconfig reports UP",
          ("ifup can0...OK" in st_up) and
          bool(re.search(r"can0.*UP\s+mtu\s+16", st_up))),

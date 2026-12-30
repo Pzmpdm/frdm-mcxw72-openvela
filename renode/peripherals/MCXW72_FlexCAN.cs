@@ -28,6 +28,7 @@ namespace Antmicro.Renode.Peripherals.CAN
         public GPIO IRQ { get; }
         public long Size => 0x1000;
         public bool TxHold { get; set; }
+        public bool FailFreezeAck { get; set; }
         public event Action<CANMessageFrame> FrameSent;
 
         public void FlushPendingTx()
@@ -61,6 +62,7 @@ namespace Antmicro.Renode.Peripherals.CAN
             fdcbt = 0;
             timerCounter = 0;
             TxHold = false;
+            FailFreezeAck = false;
             pendingTx.Clear();
             Array.Clear(mbRam, 0, mbRam.Length);
             for (int i = 0; i < rximr.Length; i++)
@@ -201,7 +203,7 @@ namespace Antmicro.Renode.Peripherals.CAN
                 : ((message.Id & 0x7FFu) << 18);
 
             // Pass 1: Deliver non-RTR remote Data responses into RTR-switched TX MBs (8..maxMb-1)
-            // matching exact ID + IDE first, reproducing real FlexCAN TX-to-RX RTR ownership.
+            // honoring each mailbox's RXIMR acceptance mask, reproducing real FlexCAN RTR ownership.
             if (!message.RemoteFrame)
             {
                 for (int i = 8; i < maxMb; i++)
@@ -215,7 +217,11 @@ namespace Antmicro.Renode.Peripherals.CAN
                     }
                     bool mbIde = (cs & MbCsIde) != 0;
                     uint filterId = mbRam[baseIdx + 1] & 0x1FFFFFFFu;
-                    if (mbIde == message.ExtendedFormat && filterId == incomingIdWord)
+                    uint mask = irmq
+                        ? rximr[i]
+                        : (i == 14 ? rx14mask : (i == 15 ? rx15mask : rxmgmask));
+                    uint idMask = mask & 0x1FFFFFFFu;
+                    if (mbIde == message.ExtendedFormat && ((incomingIdWord ^ filterId) & idMask) == 0)
                     {
                         StoreReceivedFrame(i, message, incomingIdWord);
                         this.Log(LogLevel.Info, "CAN_FLEX> RTR_RX_MB{0} id=0x{1:X} len={2}",
@@ -339,7 +345,7 @@ namespace Antmicro.Renode.Peripherals.CAN
             {
                 next |= McrLpmAck | McrNotRdy;
             }
-            if (freeze)
+            if (freeze && !FailFreezeAck)
             {
                 next |= McrFrzAck | McrNotRdy;
                 pendingTx.Clear();

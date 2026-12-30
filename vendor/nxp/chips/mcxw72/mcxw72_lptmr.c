@@ -40,7 +40,8 @@
 #define CCM32K_OSC32K_CTRL     (MCXW72_CCM32K_BASE + 0x08u)
 #define CCM32K_STATUS          (MCXW72_CCM32K_BASE + 0x0Cu)
 #define CCM32K_CGC32K          (MCXW72_CCM32K_BASE + 0x1Cu)
-#define CCM32K_STAT_OSC32K_RDY ((1u << 0) | (1u << 2)) /* OSC32K_ACTIVE | CLOCK_DET */
+#define CCM32K_STAT_MASK       0x07u                   /* [2:0]: CLOCK_DET | FRO32K_ACTIVE | OSC32K_ACTIVE */
+#define CCM32K_STAT_OSC32K_RDY ((1u << 0) | (1u << 2)) /* 0x05: OSC32K_ACTIVE | CLOCK_DET, FRO32K inactive */
 #define MRCC_LPTMR0_OFF        0x440u
 
 #define LPTMR_CLK_HZ        32768u
@@ -316,7 +317,7 @@ int mcxw72_lptmr_initialize(const char *devpath, int timer_id)
   modifyreg32(CCM32K_CGC32K, 0u, 0x3Fu);
   while (timeout > 0u)
     {
-      if ((getreg32(CCM32K_STATUS) & CCM32K_STAT_OSC32K_RDY) ==
+      if ((getreg32(CCM32K_STATUS) & CCM32K_STAT_MASK) ==
           CCM32K_STAT_OSC32K_RDY)
         {
           osc_ok = true;

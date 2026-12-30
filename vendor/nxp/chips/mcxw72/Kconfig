@@ -46,6 +46,7 @@ config MCXW72_LPADC0
 config MCXW72_FLEXCAN0
 	bool "FlexCAN0 (SocketCAN can0 via TJA1462AT on PTC4/PTC5)"
 	default n
+	select ARCH_HAVE_NETDEV_STATISTICS
 	select NET_CAN
 
 config MCXW72_FLEXCAN0_LOOPBACK

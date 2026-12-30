@@ -49,12 +49,12 @@ def send_cmd(ser: "serial.Serial", cmd: str, wait_s: float = 0.6) -> str:
     return "".join(chunks)
 
 
-def parse_uptime_seconds(text: str) -> int:
-    # NuttX uptime format: "00:00:12 up 0 days,  0:00:12, ..." or "up  0:00:12"
-    m = re.search(r"(\d+):(\d{2}):(\d{2})", text)
+def parse_proc_uptime_seconds(text: str) -> float:
+    """Parse monotonic kernel uptime (seconds) from `cat /proc/uptime`."""
+    m = re.search(r"(?m)^\s*(\d+(?:\.\d+)?)\b", text)
     if not m:
-        return -1
-    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+        return -1.0
+    return float(m.group(1))
 
 
 def main() -> int:
@@ -83,7 +83,7 @@ def main() -> int:
 
         out_prompt = run("", 0.3)
         out_uname = run("uname -a", 0.5)
-        out_up1 = run("uptime", 0.5)
+        out_up1 = run("cat /proc/uptime", 0.5)
         out_dev = run("ls /dev", 0.6)
         out_uorb = run("ls /dev/uorb", 0.5)
         out_i2c = run("i2c dev -b 1 0x18 0x1a", 0.8)
@@ -98,9 +98,9 @@ def main() -> int:
         out_if_up2 = run("ifconfig", 0.6)
         out_free = run("free", 0.6)
 
-        # Wait so total elapsed between uptime1 and uptime2 is >= 5s (verifies WDOG0 disabled)
+        # Wait so total elapsed between /proc/uptime samples is >= 5s (verifies WDOG0 disabled)
         time.sleep(1.5)
-        out_up2 = run("uptime", 0.5)
+        out_up2 = run("cat /proc/uptime", 0.5)
 
     raw_log = "\n".join(transcript)
     print(raw_log)
@@ -130,9 +130,10 @@ def main() -> int:
     m_free = re.search(r"\b(\d+)\s+(\d+)\s+(\d+)\s+\d+\s+\d+\s+\d+\s+\d+\s+Umem", out_free)
     free_bytes = int(m_free.group(3)) if m_free else 0
 
-    t1 = parse_uptime_seconds(out_up1)
-    t2 = parse_uptime_seconds(out_up2)
-    uptime_delta = (t2 - t1) if (t1 >= 0 and t2 >= 0) else -1
+    t1 = parse_proc_uptime_seconds(out_up1)
+    t2 = parse_proc_uptime_seconds(out_up2)
+    uptime_delta = (t2 - t1) if (t1 >= 0.0 and t2 >= 0.0) else -1.0
+    no_boot_banner = "NuttShell (NSH)" not in raw_log
 
     checks = [
         ("NSH prompt (openvela>)", "openvela>" in out_prompt or "openvela>" in out_uname),
@@ -154,7 +155,8 @@ def main() -> int:
          ("ifup can0...OK" in out_can_up2) and
          bool(re.search(r"can0.*UP\s+mtu\s+16", out_if_up2))),
         (f"Heap healthy (free={free_bytes} B > 180000 B)", free_bytes > 180000),
-        (f"No WDOG0 reset (monotonic uptime delta={uptime_delta}s >= 5s)", uptime_delta >= 5),
+        (f"No WDOG0 reset (monotonic /proc/uptime {t1:.2f}s -> {t2:.2f}s, delta={uptime_delta:.2f}s >= 5.0s)",
+         (uptime_delta >= 5.0) and (t2 > t1) and no_boot_banner),
     ]
 
     print("\n=== REAL-HARDWARE VERIFICATION SUMMARY ===")

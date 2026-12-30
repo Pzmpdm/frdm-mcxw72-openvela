@@ -4,8 +4,8 @@
  * SocketCAN network driver (can0) for NXP MCXW727C FlexCAN0
  * (PTC4 = CAN0_TX ALT3, PTC5 = CAN0_RX ALT3, TJA1462AT transceiver, IRQ 47).
  *
- * Supports Classic CAN 2.0 (11-bit standard, 29-bit extended, RTR) and
- * optional CAN-FD (up to 64 bytes) with standard MB0..7 RX / MB8..15 TX.
+ * Supports Classic CAN 2.0A/B (11-bit standard, 29-bit extended, RTR, up to
+ * 8-byte payload, 500 kbps) with MB0..7 RX and MB8..15 TX.
  ****************************************************************************/
 
 #include <nuttx/config.h>
@@ -18,6 +18,7 @@
 
 #include <net/if.h>
 #include <nuttx/arch.h>
+#include <nuttx/clock.h>
 #include <nuttx/irq.h>
 #include <nuttx/wqueue.h>
 #include <nuttx/can.h>
@@ -114,6 +115,7 @@
 #define FLEXCAN_TXMB_COUNT      8u
 #define FLEXCAN_TOTAL_MB        (FLEXCAN_RXMB_COUNT + FLEXCAN_TXMB_COUNT)
 #define FLEXCAN_MB_STRIDE       16u /* 16 bytes per Classic CAN MB */
+#define FLEXCAN_RTR_TIMEOUT_MS  500u /* Bounded RTR TX->RX MB ownership window */
 
 #define FLEXCAN_RX_IFLAG_MASK   ((1u << FLEXCAN_RXMB_COUNT) - 1u)
 #define FLEXCAN_TX_IFLAG_MASK   (((1u << FLEXCAN_TXMB_COUNT) - 1u) << FLEXCAN_RXMB_COUNT)
@@ -131,15 +133,20 @@ struct mcxw72_can_s
   int                     irq;
   struct work_s           irqwork;
   struct work_s           txwork;
+  struct work_s           rtrwork;
   struct mcxw72_can_buf_s txbuf;
   struct mcxw72_can_buf_s rxbuf;
   struct can_frame        pending_tx;
+  clock_t                 rtr_deadline[FLEXCAN_TXMB_COUNT];
+  uint8_t                 rtr_pending_mask;
   bool                    pending_valid;
   bool                    bifup;
   bool                    loopback;
 };
 
 static struct mcxw72_can_s g_flexcan0;
+static void flexcan_rtr_reap_work(void *arg);
+static void flexcan_drain_tx(struct mcxw72_can_s *priv);
 
 static inline uintptr_t flexcan_mb_addr(uintptr_t base, uint32_t idx)
 {
@@ -257,7 +264,12 @@ static int flexcan_hw_init(struct mcxw72_can_s *priv)
   for (i = 0u; i < FLEXCAN_TOTAL_MB; i++)
     {
       uintptr_t mb = flexcan_mb_addr(base, i);
-      putreg32(0u, base + FLEXCAN_RXIMR_OFF(i));
+      /* Promiscuous individual masks on dedicated RX MB0..7; exact 29-bit ID
+       * masks on TX MB8..15 so RTR-switched RX_EMPTY mailboxes match only the
+       * requested remote ID on real silicon (IRMQ = 1). */
+
+      putreg32(i < FLEXCAN_RXMB_COUNT ? 0u : MB_ID_EXT_MASK,
+               base + FLEXCAN_RXIMR_OFF(i));
       putreg32(0u, mb + 4u);
       putreg32(0u, mb + 8u);
       putreg32(0u, mb + 12u);
@@ -289,20 +301,153 @@ static int flexcan_hw_init(struct mcxw72_can_s *priv)
   return OK;
 }
 
-static int flexcan_find_free_txmb(const struct mcxw72_can_s *priv)
+static void flexcan_schedule_rtr_reap(struct mcxw72_can_s *priv)
 {
+  clock_t now;
+  sclock_t min_delay = -1;
+  uint32_t idx;
+
+  if (priv->rtr_pending_mask == 0u)
+    {
+      return;
+    }
+
+  now = clock_systime_ticks();
+  for (idx = 0u; idx < FLEXCAN_TXMB_COUNT; idx++)
+    {
+      if ((priv->rtr_pending_mask & (1u << idx)) == 0u)
+        {
+          continue;
+        }
+
+      sclock_t rem = (sclock_t)(priv->rtr_deadline[idx] - now);
+      if (rem < 1)
+        {
+          rem = 1;
+        }
+      if (min_delay < 0 || rem < min_delay)
+        {
+          min_delay = rem;
+        }
+    }
+
+  if (min_delay >= 1)
+    {
+      work_cancel(LPWORK, &priv->rtrwork);
+      work_queue(LPWORK, &priv->rtrwork, flexcan_rtr_reap_work,
+                 priv, (clock_t)min_delay);
+    }
+}
+
+static bool flexcan_reap_expired_rtr(struct mcxw72_can_s *priv)
+{
+  clock_t now;
+  uint32_t idx;
+  bool reclaimed = false;
+
+  if (priv->rtr_pending_mask == 0u)
+    {
+      return false;
+    }
+
+  now = clock_systime_ticks();
+  for (idx = 0u; idx < FLEXCAN_TXMB_COUNT; idx++)
+    {
+      if ((priv->rtr_pending_mask & (1u << idx)) == 0u)
+        {
+          continue;
+        }
+
+      uint32_t mbi = FLEXCAN_RXMB_COUNT + idx;
+      uintptr_t mb = flexcan_mb_addr(priv->base, mbi);
+      uint32_t code = (getreg32(mb + 0u) & MB_CS_CODE_MASK) >> MB_CS_CODE_SHIFT;
+
+      if (code == MB_CODE_TX_INACTIVE)
+        {
+          priv->rtr_pending_mask &= (uint8_t)~(1u << idx);
+          continue;
+        }
+
+      if (code == MB_CODE_RX_FULL || code == MB_CODE_RX_OVERRUN)
+        {
+          /* Remote response already arrived; leave for flexcan_irq_work() */
+
+          continue;
+        }
+
+      if (code == MB_CODE_RX_EMPTY &&
+          (sclock_t)(now - priv->rtr_deadline[idx]) >= 0)
+        {
+          irqstate_t flags = up_irq_save();
+          uint32_t cur_code = (getreg32(mb + 0u) & MB_CS_CODE_MASK) >>
+                              MB_CS_CODE_SHIFT;
+
+          /* Re-verify under IRQ lock so a racing RX_FULL response is never lost */
+
+          if (cur_code == MB_CODE_RX_EMPTY)
+            {
+              putreg32(MB_CODE_TX_INACTIVE << MB_CS_CODE_SHIFT, mb + 0u);
+              putreg32(1u << mbi, priv->base + FLEXCAN_IFLAG1_OFF);
+              priv->rtr_pending_mask &= (uint8_t)~(1u << idx);
+              reclaimed = true;
+            }
+          up_irq_restore(flags);
+
+          if (reclaimed)
+            {
+              nwarn("WARNING: FlexCAN0 reclaimed timed-out RTR MB%lu\n",
+                    (unsigned long)mbi);
+            }
+        }
+    }
+
+  return reclaimed;
+}
+
+static void flexcan_rtr_reap_work(void *arg)
+{
+  struct mcxw72_can_s *priv = (struct mcxw72_can_s *)arg;
+
+  net_lock();
+  if (priv->bifup)
+    {
+      bool freed = flexcan_reap_expired_rtr(priv);
+      if (priv->rtr_pending_mask != 0u)
+        {
+          flexcan_schedule_rtr_reap(priv);
+        }
+      if (freed)
+        {
+          flexcan_drain_tx(priv);
+        }
+    }
+  net_unlock();
+}
+
+static int flexcan_find_free_txmb(struct mcxw72_can_s *priv)
+{
+  uint32_t pass;
   uint32_t mbi;
 
   /* Only TX mailboxes in MB_CODE_TX_INACTIVE (0x8) are free; mailboxes in
-   * TX_DATA (0xC) or RTR-switched RX_EMPTY/RX_FULL/RX_OVERRUN are occupied. */
+   * TX_DATA (0xC) or active RTR-switched RX_EMPTY/RX_FULL/RX_OVERRUN are
+   * occupied. If all 8 are occupied, attempt to reap expired RTR mailboxes. */
 
-  for (mbi = FLEXCAN_RXMB_COUNT; mbi < FLEXCAN_TOTAL_MB; mbi++)
+  for (pass = 0u; pass < 2u; pass++)
     {
-      uintptr_t cand = flexcan_mb_addr(priv->base, mbi);
-      uint32_t code = (getreg32(cand) & MB_CS_CODE_MASK) >> MB_CS_CODE_SHIFT;
-      if (code == MB_CODE_TX_INACTIVE)
+      for (mbi = FLEXCAN_RXMB_COUNT; mbi < FLEXCAN_TOTAL_MB; mbi++)
         {
-          return (int)mbi;
+          uintptr_t cand = flexcan_mb_addr(priv->base, mbi);
+          uint32_t code = (getreg32(cand) & MB_CS_CODE_MASK) >> MB_CS_CODE_SHIFT;
+          if (code == MB_CODE_TX_INACTIVE)
+            {
+              return (int)mbi;
+            }
+        }
+
+      if (pass == 0u && !flexcan_reap_expired_rtr(priv))
+        {
+          break;
         }
     }
 
@@ -317,6 +462,12 @@ static int flexcan_transmit_frame(struct mcxw72_can_s *priv,
 
   if (frame == NULL || frame->can_dlc > CAN_MAX_DLEN)
     {
+      /* Upstream NuttX can_sendmsg() validates iov_len == CAN_MTU before
+       * polling and does not propagate post-poll driver errors to write();
+       * reject malformed Classic CAN DLC here with error log + TX error stat. */
+
+      nerr("ERROR: FlexCAN0 invalid Classic CAN DLC %u (max %u)\n",
+           frame ? frame->can_dlc : 0xffu, CAN_MAX_DLEN);
       NETDEV_TXERRORS(&priv->dev);
       return -EINVAL;
     }
@@ -350,7 +501,17 @@ static int flexcan_transmit_frame(struct mcxw72_can_s *priv,
 
   if ((frame->can_id & CAN_RTR_FLAG) != 0u)
     {
+      uint32_t idx = (uint32_t)mbi - FLEXCAN_RXMB_COUNT;
       cs |= MB_CS_RTR;
+      priv->rtr_deadline[idx] = clock_systime_ticks() +
+                                MSEC2TICK(FLEXCAN_RTR_TIMEOUT_MS);
+      priv->rtr_pending_mask |= (uint8_t)(1u << idx);
+      flexcan_schedule_rtr_reap(priv);
+    }
+  else
+    {
+      uint32_t idx = (uint32_t)mbi - FLEXCAN_RXMB_COUNT;
+      priv->rtr_pending_mask &= (uint8_t)~(1u << idx);
     }
 
   uint32_t w0 = ((uint32_t)frame->data[0] << 24) |
@@ -411,10 +572,36 @@ static int flexcan_txpoll(struct net_driver_s *dev)
   return (flexcan_find_free_txmb(priv) >= 0) ? 0 : 1;
 }
 
+static int flexcan_txpoll_down(struct net_driver_s *dev)
+{
+  NETDEV_TXERRORS(dev);
+  dev->d_len = 0;
+  return 0;
+}
+
+static void flexcan_reject_down_tx(struct mcxw72_can_s *priv)
+{
+  /* Upstream NuttX can_sendmsg() does not check IFF_UP before blocking on
+   * CAN_POLL. While the interface is DOWN, temporarily set d_pktsize=0
+   * atomically under net_lock() during devif_poll() so devif_send() fails
+   * immediately with -EMSGSIZE, unblocking waiting callers with an error
+   * and preventing stale frames from escaping onto the bus after ifup. */
+
+  uint16_t saved_pktsize = priv->dev.d_pktsize;
+
+  priv->dev.d_pktsize = 0;
+  priv->dev.d_buf     = (uint8_t *)&priv->txbuf.frame;
+  priv->dev.d_len     = 0;
+  priv->dev.d_sndlen  = 0;
+  devif_poll(&priv->dev, flexcan_txpoll_down);
+  priv->dev.d_pktsize = saved_pktsize;
+}
+
 static void flexcan_drain_tx(struct mcxw72_can_s *priv)
 {
   if (!priv->bifup)
     {
+      flexcan_reject_down_tx(priv);
       return;
     }
 
@@ -607,6 +794,7 @@ static void flexcan_irq_work(void *arg)
               (void)getreg32(priv->base + FLEXCAN_TIMER_OFF);
               putreg32(1u << mbi, priv->base + FLEXCAN_IFLAG1_OFF);
               putreg32(MB_CODE_TX_INACTIVE << MB_CS_CODE_SHIFT, mb + 0u);
+              priv->rtr_pending_mask &= (uint8_t)~(1u << (mbi - FLEXCAN_RXMB_COUNT));
 
               flexcan_deliver_rx(priv, cs, id, w0, w1);
               tx_freed = true;
@@ -663,8 +851,10 @@ static int flexcan_ifup(struct net_driver_s *dev)
   int ret;
 
   up_disable_irq(priv->irq);
-  priv->bifup         = false;
-  priv->pending_valid = false;
+  priv->bifup            = false;
+  priv->pending_valid    = false;
+  priv->rtr_pending_mask = 0u;
+  work_cancel(LPWORK, &priv->rtrwork);
 
   ret = flexcan_hw_init(priv);
   if (ret < 0)
@@ -692,22 +882,47 @@ static int flexcan_ifdown(struct net_driver_s *dev)
   irqstate_t flags;
   int ret;
 
+  /* Pause interrupt delivery while attempting hardware freeze so a freeze
+   * timeout can roll back atomically to a fully operational UP state. */
+
   flags = up_irq_save();
   up_disable_irq(priv->irq);
-  priv->bifup         = false;
-  priv->pending_valid = false;
   putreg32(0u, priv->base + FLEXCAN_IMASK1_OFF);
-  work_cancel(LPWORK, &priv->irqwork);
-  work_cancel(LPWORK, &priv->txwork);
   up_irq_restore(flags);
 
   ret = flexcan_enter_freeze(priv->base);
   if (ret < 0)
     {
-      nerr("ERROR: FlexCAN0 enter freeze on ifdown failed: %d\n", ret);
+      /* NuttX netdev_ifdown() retains IFF_UP when d_ifdown() returns an error.
+       * Restore hardware and driver state to operational UP so the interface
+       * stays consistent and immediately usable. */
+
+      nerr("ERROR: FlexCAN0 enter freeze on ifdown failed: %d (rolling back)\n",
+           ret);
+      (void)flexcan_exit_freeze(priv->base);
+
+      flags = up_irq_save();
+      putreg32(FLEXCAN_RX_IFLAG_MASK | FLEXCAN_TX_IFLAG_MASK,
+               priv->base + FLEXCAN_IMASK1_OFF);
+      priv->bifup = true;
+      up_enable_irq(priv->irq);
+      up_irq_restore(flags);
+      return ret;
     }
 
-  return ret;
+  /* Hardware is safely frozen: finalize DOWN state and reject waiting TX */
+
+  flags = up_irq_save();
+  priv->bifup            = false;
+  priv->pending_valid    = false;
+  priv->rtr_pending_mask = 0u;
+  work_cancel(LPWORK, &priv->irqwork);
+  work_cancel(LPWORK, &priv->txwork);
+  work_cancel(LPWORK, &priv->rtrwork);
+  up_irq_restore(flags);
+
+  flexcan_reject_down_tx(priv);
+  return OK;
 }
 
 static int flexcan_txavail(struct net_driver_s *dev)
