@@ -31,13 +31,13 @@ namespace Antmicro.Renode.Peripherals.Timers
                 workMode: WorkMode.Periodic);
             prescalerTimer.LimitReached += OnSecondTick;
 
-            // Cold power-on defaults (TIF=1, TCE=0)
+            // Cold power-on defaults per MCXW727C RM (TIF=1, TCE=0, IER=0x7)
             tsr = 0u;
             tar = 0u;
             tcr = 0u;
             cr = 0u;
             lr = 0xFFu;
-            ier = 0u;
+            ier = 0x7u;
             tif = true;
             tof = false;
             taf = false;
@@ -84,7 +84,7 @@ namespace Antmicro.Renode.Peripherals.Timers
             tsr = 0u;
             tar = 0u;
             tcr = 0u;
-            ier = 0u;
+            ier = 0x7u;
             tif = true;
             tof = false;
             taf = false;
@@ -118,8 +118,10 @@ namespace Antmicro.Renode.Peripherals.Timers
 
         private void UpdateInterrupts()
         {
+            bool tiie = (ier & (1u << 0)) != 0u;
+            bool toie = (ier & (1u << 1)) != 0u;
             bool taie = (ier & (1u << 2)) != 0u;
-            AlarmIRQ.Set(taf && taie);
+            AlarmIRQ.Set((tif && tiie) || (tof && toie) || (taf && taie));
             if ((ier & (1u << 4)) == 0u || !tce)
             {
                 SecondsIRQ.Unset();

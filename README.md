@@ -41,8 +41,8 @@ done
 # 4a. Safe flash via MCU-Link CMSIS-DAP + ROM ISP (`blhost`; preserves NBU @ 0x48800000)
 ./scripts/flash_mcxw72.sh out/frdm_mcxw72_full/nuttx.bin
 
-# 4b. Or safe flash via J-Link MCU-Link OB (SWD `MCXW727C_M33_0`, `loadbin` + `verifybin @ 0x00000000`)
-#     See docs/HARDWARE_VERIFICATION.md or the opt-in `jlink_safe_flash` MCP tool.
+# 4b. Or one-click build + safe J-Link SWD flash + verify + FPB clear (NBU untouched)
+./scripts/flash_jlink_mcxw72.sh full
 
 # 5. Run non-destructive real-hardware verification over MCU-Link VCOM (18/18 checks)
 .venv/bin/python scripts/verify_hardware_mcxw72.py

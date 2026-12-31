@@ -41,8 +41,8 @@ done
 # 4a. 通过 MCU-Link CMSIS-DAP + ROM ISP（`blhost`；保护 0x48800000 NBU 固件）安全烧录
 ./scripts/flash_mcxw72.sh out/frdm_mcxw72_full/nuttx.bin
 
-# 4b. 若板载探针为 J-Link MCU-Link OB，使用 SWD `MCXW727C_M33_0` `loadbin` + `verifybin @ 0x00000000`
-#     详见 docs/HARDWARE_VERIFICATION.md 或启用 `--enable-hardware` 后的 `jlink_safe_flash` MCP 工具。
+# 4b. 或一键编译 + J-Link SWD 安全烧录 + 校验 + 清 FPB 断点（不触碰 NBU）
+./scripts/flash_jlink_mcxw72.sh full
 
 # 5. 通过板载 MCU-Link VCOM 运行无损实机自动化验证（18/18 项）
 .venv/bin/python scripts/verify_hardware_mcxw72.py

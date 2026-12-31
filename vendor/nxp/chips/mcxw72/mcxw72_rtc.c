@@ -47,6 +47,8 @@
 #define RTC_SR_TOF          (1u << 1)
 #define RTC_SR_TAF          (1u << 2)
 #define RTC_SR_TCE          (1u << 4)
+#define RTC_IER_TIIE        (1u << 0)
+#define RTC_IER_TOIE        (1u << 1)
 #define RTC_IER_TAIE        (1u << 2)
 
 #define CCM32K_OSC32K_CTRL  (MCXW72_CCM32K_BASE + 0x08u)
@@ -147,9 +149,13 @@ static void mcxw72_rtc_ensure_hw_ready(uintptr_t base)
       modifyreg32(base + RTC_SR_OFF, 0u, RTC_SR_TCE);
     }
 
-  /* Clear any stale alarm interrupt enable on init */
+  /* Mask all RTC interrupt sources on init: MCXW727C resets IER to 0x7
+   * (TIIE|TOIE|TAIE) in VBAT, so leaving TIIE=1 while TIF=1 on cold boot
+   * causes an immediate IRQ 32 storm when up_enable_irq() runs.
+   */
 
-  modifyreg32(base + RTC_IER_OFF, RTC_IER_TAIE, 0u);
+  modifyreg32(base + RTC_IER_OFF,
+              RTC_IER_TIIE | RTC_IER_TOIE | RTC_IER_TAIE, 0u);
 }
 
 #ifdef CONFIG_RTC_DRIVER
@@ -197,6 +203,14 @@ static int mcxw72_rtc_alarm_isr(int irq, void *context, void *arg)
   uint32_t sr = getreg32(priv->base + RTC_SR_OFF);
   UNUSED(irq);
   UNUSED(context);
+
+  if ((sr & (RTC_SR_TIF | RTC_SR_TOF)) != 0u)
+    {
+      /* Defensively mask invalid/overflow sources to prevent IRQ 32 storm */
+
+      modifyreg32(priv->base + RTC_IER_OFF,
+                  RTC_IER_TIIE | RTC_IER_TOIE, 0u);
+    }
 
   if ((sr & RTC_SR_TAF) != 0u)
     {

@@ -19,7 +19,7 @@ extern void __start(void);
 extern void exception_common(void);
 extern void exception_direct(void);
 
-static void start(void)
+static void __attribute__((used, noinline)) mcxw72_reset_start(void)
 {
   /* Set MSP & PSP to the value at reset */
 
@@ -31,6 +31,30 @@ static void start(void)
                     "bx      %1\n\t"
                     :
                     : "r"(0), "r"(__start));
+}
+
+static void __attribute__((naked)) start(void)
+{
+  /* MCXW727C STCM SRAM enforces hardware ECC on cold power-on reset.
+   * 32-bit zero the entire idle stack [_ebss, _ebss + IDLETHREAD_STACKSIZE)
+   * before any stack frame is pushed so every word has a valid ECC syndrome.
+   */
+
+  __asm__ volatile (
+    "ldr  r0, =_ebss\n\t"
+    "ldr  r1, =%c0\n\t"
+    "add  r1, r0, r1\n\t"
+    "movs r2, #0\n\t"
+    "1:\n\t"
+    "cmp  r0, r1\n\t"
+    "bhs  2f\n\t"
+    "str  r2, [r0], #4\n\t"
+    "b    1b\n\t"
+    "2:\n\t"
+    "b    mcxw72_reset_start\n\t"
+    :
+    : "i"(CONFIG_IDLETHREAD_STACKSIZE)
+    : "r0", "r1", "r2", "memory");
 }
 
 const void * const _vectors[] locate_data(".vectors")

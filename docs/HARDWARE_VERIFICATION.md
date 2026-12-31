@@ -7,12 +7,12 @@ Reproducible real-silicon verification record for the **openvela (Apache NuttX)*
 - **Board**: NXP FRDM-MCXW72 (`MCXW727CMFTBT`, Cortex-M33 r0p4, `VTref = 3.300 V`)
 - **Debug Probe**: On-board MCU-Link (SEGGER J-Link MCU-Link V1, `S/N: 1063531518`, SWD @ `4000 kHz`, device `MCXW727C_M33_0`)
 - **Console**: `/dev/cu.usbmodem0010635315181` (`LPUART1`, `115200 8N1`)
-- **Firmware Artifact (`full`)**:
-  - `out/frdm_mcxw72_full/nuttx.bin` (`343,848` bytes, SHA-256 `4c264de25552b3b0ed5bc20a8908939fc542dc6bb17ca2571ff076933358e058`)
-  - `out/frdm_mcxw72_full/nuttx` (`504,880` bytes, SHA-256 `e7b21a893a52b07c121e25667e304f9cf129c7ac901da3c16aacf7290535557a`)
-- **Firmware Artifact (`canfd`)**:
-  - `out/frdm_mcxw72_canfd/nuttx.bin` (`346,132` bytes, SHA-256 `9baf6b38141f203ff61e2a46117137fbb18be3f020f3d69e5b451b4d2968b30c`)
-  - `out/frdm_mcxw72_canfd/nuttx` (`509,228` bytes, SHA-256 `23dabb4e4f8e8a90ee91fc6b307d8d613bee097cfd074b5b2bf6836801f6a593`)
+- **Firmware Artifact (`full`, with `CONFIG_DEBUG_SYMBOLS=y` for CLion/GDB source debugging)**:
+  - `out/frdm_mcxw72_full/nuttx.bin` (`572,200` bytes, SHA-256 `9dafc36154b5d7c51950be00420c2515f57540162a23c94f98f040fa8fac3c35`)
+  - `out/frdm_mcxw72_full/nuttx` (`6,999,820` bytes, SHA-256 `69930e8d27b98c15f601be41567ca2576fb44a59cb5704b56b08986ccb8b39b1`)
+- **Firmware Artifact (`canfd`, with `CONFIG_DEBUG_SYMBOLS=y`)**:
+  - `out/frdm_mcxw72_canfd/nuttx.bin` (`575,692` bytes, SHA-256 `9731e1e5331c8edb936f25edc3869bf3f494df76084fbb81821440b8c712995c`)
+  - `out/frdm_mcxw72_canfd/nuttx` (`7,004,920` bytes, SHA-256 `a10c54b416969fb716a9e0b27b0125c23d25f253820e8b5510abc0bd4b672a44`)
 - **Flash Safety**: Flashed via hardened MCP `jlink_safe_flash` strictly to CM33_0 application region (`0x00000000`, ELF-to-BIN match + `loadbin` + `verifybin` verified byte-for-byte, `fpb_clear_verified=true`, `nbu_access_requested=false`). No mass-erase executed; factory NBU radio firmware (`0x48800000`), `WDOG1` (`0x4001B000`), and external SPI NOR Flash (`/dev/mtd0`) contents untouched.
 
 ## Reproduction Commands
@@ -24,7 +24,8 @@ Reproducible real-silicon verification record for the **openvela (Apache NuttX)*
 ./scripts/build_mcxw72.sh full build
 ./scripts/build_mcxw72.sh canfd build
 
-# 2. Flash CM33_0 application safely (either via blhost ISP or MCP jlink_safe_flash)
+# 2. Flash CM33_0 application safely (J-Link SWD or blhost ISP)
+#    J-Link:  ./scripts/flash_jlink_mcxw72.sh full
 #    blhost:  ./scripts/flash_mcxw72.sh out/frdm_mcxw72_full/nuttx.bin
 
 # 3a. Run default non-destructive real-hardware verification (18 checks; preserves /dev/mtd0 & retained RTC state/alarms)

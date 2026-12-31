@@ -41,8 +41,8 @@ done
 # 4a. MCU-Link CMSIS-DAP + ROM ISP (`blhost`; 0x48800000 の NBU 保護) による安全書き込み
 ./scripts/flash_mcxw72.sh out/frdm_mcxw72_full/nuttx.bin
 
-# 4b. J-Link MCU-Link OB 利用時は SWD `MCXW727C_M33_0` へ `loadbin` + `verifybin @ 0x00000000`
-#     詳細は docs/HARDWARE_VERIFICATION.md または `--enable-hardware` 付 MCP `jlink_safe_flash` を参照。
+# 4b. またはワンクリックビルド + J-Link SWD 安全書き込み + ベリファイ + FPB クリア（NBU 非接触）
+./scripts/flash_jlink_mcxw72.sh full
 
 # 5. MCU-Link VCOM 経由の非破壊実機検証 (18 項目)
 .venv/bin/python scripts/verify_hardware_mcxw72.py
