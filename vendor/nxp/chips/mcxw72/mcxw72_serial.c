@@ -41,6 +41,9 @@ struct mcxw72_lpuart_s
   uint32_t  irq;
   uint32_t  mrcc_off;
   bool      loopback;
+  bool      has_rx_peek;
+  uint32_t  rx_peek_data;
+  bool      last_rx_cr;
 };
 
 static int  mcxw72_lpuart_setup(struct uart_dev_s *dev);
@@ -301,7 +304,7 @@ static int mcxw72_lpuart_interrupt(int irq, void *context, void *arg)
 
       bool handled = false;
 
-      if ((stat & MCXW72_LPUART_STAT_RDRF) != 0u)
+      if (((stat & MCXW72_LPUART_STAT_RDRF) != 0u) || priv->has_rx_peek)
         {
           uart_recvchars(dev);
           handled = true;
@@ -327,6 +330,8 @@ static int mcxw72_lpuart_setup(struct uart_dev_s *dev)
 {
   struct mcxw72_lpuart_s *priv = (struct mcxw72_lpuart_s *)dev->priv;
 
+  priv->has_rx_peek = false;
+  priv->last_rx_cr  = false;
   mcxw72_lpuart_configure(priv->base, priv->baud, priv->loopback);
   return OK;
 }
@@ -434,7 +439,9 @@ static int mcxw72_lpuart_ioctl(struct file *filep, int cmd,
 
           saved_ie = getreg32(priv->base + MCXW72_LPUART_CTRL_OFF) &
                      (MCXW72_LPUART_CTRL_RIE | MCXW72_LPUART_CTRL_TIE);
-          priv->baud = (uint32_t)baud;
+          priv->baud        = (uint32_t)baud;
+          priv->has_rx_peek = false;
+          priv->last_rx_cr  = false;
           mcxw72_lpuart_configure_raw(priv->base, baud_reg, priv->loopback);
           modifyreg32(priv->base + MCXW72_LPUART_CTRL_OFF, 0u, saved_ie);
           up_irq_restore(flags);
@@ -456,7 +463,17 @@ static int mcxw72_lpuart_receive(struct uart_dev_s *dev,
                                  unsigned int *status)
 {
   struct mcxw72_lpuart_s *priv = (struct mcxw72_lpuart_s *)dev->priv;
-  uint32_t data = getreg32(priv->base + MCXW72_LPUART_DATA_OFF);
+  uint32_t data;
+
+  if (priv->has_rx_peek)
+    {
+      data = priv->rx_peek_data;
+      priv->has_rx_peek = false;
+    }
+  else
+    {
+      data = getreg32(priv->base + MCXW72_LPUART_DATA_OFF);
+    }
 
   *status = data >> 8;
   return (int)(data & 0xffu);
@@ -484,8 +501,45 @@ static void mcxw72_lpuart_rxint(struct uart_dev_s *dev, bool enable)
 static bool mcxw72_lpuart_rxavailable(struct uart_dev_s *dev)
 {
   struct mcxw72_lpuart_s *priv = (struct mcxw72_lpuart_s *)dev->priv;
-  return (getreg32(priv->base + MCXW72_LPUART_STAT_OFF) &
-          MCXW72_LPUART_STAT_RDRF) != 0u;
+
+  if (priv->has_rx_peek)
+    {
+      return true;
+    }
+
+  /* On interactive console with ICRNL enabled, collapse CRLF (\r\n) into a
+   * single CR so serial terminals sending CRLF on Enter do not trigger a
+   * duplicate empty NSH prompt. Raw mode (ICRNL==0) and non-console UARTs
+   * (/dev/ttyS1) remain 100% 8-bit transparent.
+   */
+
+  while ((getreg32(priv->base + MCXW72_LPUART_STAT_OFF) &
+          MCXW72_LPUART_STAT_RDRF) != 0u)
+    {
+      uint32_t data = getreg32(priv->base + MCXW72_LPUART_DATA_OFF);
+      uint8_t ch = (uint8_t)(data & 0xffu);
+
+      if (dev->isconsole && ((dev->tc_iflag & ICRNL) != 0u))
+        {
+          if (priv->last_rx_cr && ch == '\n')
+            {
+              priv->last_rx_cr = false;
+              continue;
+            }
+
+          priv->last_rx_cr = (ch == '\r');
+        }
+      else
+        {
+          priv->last_rx_cr = false;
+        }
+
+      priv->rx_peek_data = data;
+      priv->has_rx_peek  = true;
+      return true;
+    }
+
+  return false;
 }
 
 static void mcxw72_lpuart_send(struct uart_dev_s *dev, int ch)
