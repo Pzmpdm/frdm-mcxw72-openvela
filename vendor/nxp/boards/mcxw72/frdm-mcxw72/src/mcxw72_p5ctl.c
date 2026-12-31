@@ -243,6 +243,18 @@ static int cmd_rtc(int argc, char *argv[])
           usleep(50000);
         }
 
+      if (g_rtc_alarm_fired != 1)
+        {
+          /* R7-m02: Cancel any still-armed alarm before restoring signal
+           * handler and closing fd (NuttX rtc_close does not auto-cancel).
+           */
+
+          if (ioctl(fd, RTC_CANCEL_ALARM, 0) < 0)
+            {
+              printf("p5ctl rtc alarm FAIL: timeout cancel errno=%d\n", errno);
+            }
+        }
+
       sigaction(SIGUSR1, &oldact, NULL);
 
       if (g_rtc_alarm_fired == 1)

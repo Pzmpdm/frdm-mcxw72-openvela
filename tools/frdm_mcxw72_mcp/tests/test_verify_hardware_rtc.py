@@ -47,11 +47,15 @@ class TestRtcPreflightAndRestoration(unittest.TestCase):
             hw.parse_rtc_get_snapshot("rtc0 epoch=0 1970-01-01 00:00:00 set=0"),
             (0, 0),
         )
-        # Malformed epoch token, missing fields, trailing junk, invalid set flag, empty
+        # Malformed epoch token, missing fields, trailing junk, invalid set flag, empty,
+        # oversized 5000-digit epoch (R7-m01), and contradictory UTC date/time (R7-M01)
         self.assertIsNone(hw.parse_rtc_get_snapshot("rtc0 epoch=123x 1970-01-01 00:02:03 set=1"))
         self.assertIsNone(hw.parse_rtc_get_snapshot("rtc0 epoch=123 set=1"))
         self.assertIsNone(hw.parse_rtc_get_snapshot("rtc0 epoch=123 1970-01-01 00:02:03 set=2"))
         self.assertIsNone(hw.parse_rtc_get_snapshot(""))
+        self.assertIsNone(hw.parse_rtc_get_snapshot(f"rtc0 epoch={'9' * 5000} 2026-01-01 00:00:00 set=1"))
+        self.assertIsNone(hw.parse_rtc_get_snapshot("rtc0 epoch=767225600 2026-01-01 00:00:00 set=1"))
+        self.assertIsNone(hw.parse_rtc_get_snapshot("rtc0 epoch=1767225600 2026-99-99 00:00:00 set=1"))
         # Mixed valid + malformed/error/unexpected lines MUST be rejected fail-closed (R3-M01, R6-M01)
         mixed_samples = [
             "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\nrtc0 epoch=0 1970-01-01 00:00:00 set=2\n",
@@ -105,6 +109,12 @@ class TestRtcPreflightAndRestoration(unittest.TestCase):
                 "rtc0 epoch=1002 1970-01-01 00:16:42 set=1\n"
                 "epoch=-1\n"
             )),
+            ("contradictory_utc_timestamps",
+             hw.parse_rtc_get_snapshot("rtc0 epoch=767225600 2026-01-01 00:00:00 set=1"),
+             hw.parse_rtc_get_snapshot("rtc0 epoch=767225602 2026-01-01 00:00:02 set=1")),
+            ("oversized_5000_digit_epoch",
+             hw.parse_rtc_get_snapshot(f"rtc0 epoch={'9' * 5000} 2026-01-01 00:00:00 set=1"),
+             (1002, 1)),
             ("valid_then_cold", (1000, 1), (0, 0)),
             ("non_monotonic", (1000, 1), (1000, 1)),
             ("near_int32_max", (2147483644, 1), (2147483645, 1)),
@@ -235,6 +245,41 @@ class TestRtcPreflightAndRestoration(unittest.TestCase):
                     "rtc0 epoch=1767226005 2026-01-01 00:06:45 set=1\n"
                     "p5ctl rtc open ERROR: errno=16\n"
                 )
+            raise AssertionError(f"unexpected cmd: {cmd}")
+
+        ok, info = hw.run_optin_rtc_write_test(
+            run_fn,
+            lambda: now[0],
+            (1767226000, 1),
+            (1767226002, 1),
+            100.0,
+        )
+        self.assertFalse(ok)
+        self.assertFalse(info["restore_verified"])
+
+    def test_restoration_readback_rejects_contradictory_utc_timestamp(self) -> None:
+        cmds: list[str] = []
+        now = [100.0]
+
+        def run_fn(cmd: str, _w: float = 0.5) -> str:
+            cmds.append(cmd)
+            if cmd == "p5ctl rtc set 1767225600":
+                return "p5ctl rtc set OK epoch=1767225600"
+            if cmd == "p5ctl rtc alarm 2":
+                now[0] += 5.0
+                return (
+                    "p5ctl rtc alarm OK: reltime=0 rejected EINVAL\n"
+                    "p5ctl rtc alarm OK: cancel succeeded\n"
+                    "p5ctl rtc alarm OK: fired=1 wait_ms=1750\n"
+                    "p5ctl rtc alarm SUMMARY: failed=0"
+                )
+            if cmd == "p5ctl rtc get" and len(cmds) == 3:
+                return "rtc0 epoch=1767225604 2026-01-01 00:00:04 set=1"
+            if cmd == "p5ctl rtc set 1767226005":
+                return "p5ctl rtc set OK epoch=1767226005"
+            if cmd == "p5ctl rtc get":
+                # Contradictory date (1994 date with 2026 epoch) MUST fail verification!
+                return "rtc0 epoch=1767226005 1994-04-24 22:13:27 set=1"
             raise AssertionError(f"unexpected cmd: {cmd}")
 
         ok, info = hw.run_optin_rtc_write_test(

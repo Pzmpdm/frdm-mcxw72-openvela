@@ -22,6 +22,7 @@ Non-destructive by default: NEVER formats /dev/mtd0, NEVER overwrites RTC state/
 """
 
 import argparse
+from datetime import datetime, timezone
 import glob
 import math
 import re
@@ -43,7 +44,7 @@ RTC_MAX_RESTORABLE_EPOCH = RTC_INT32_MAX - RTC_RESTORE_HEADROOM_S
 _ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _RTC_BENIGN_LINE_RE = re.compile(r"^(?:openvela>\s*)*(?:p5ctl rtc get)?$")
 _RTC_SNAPSHOT_RE = re.compile(
-    r"^rtc0 epoch=(\d+) (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) set=([01])$"
+    r"^rtc0 epoch=([0-9]{1,10}) ([0-9]{4}-[0-9]{2}-[0-9]{2}) ([0-9]{2}:[0-9]{2}:[0-9]{2}) set=([01])$"
 )
 
 
@@ -52,9 +53,9 @@ def parse_rtc_get_snapshot(text: str) -> tuple[int, int] | None:
 
     Uses an explicit allowlist: after stripping ANSI CSI sequences, every
     non-empty line MUST be either a benign shell echo/prompt (`openvela>` /
-    `p5ctl rtc get`) or a complete snapshot line. Any unexpected or error line
-    (including `p5ctl rtc open ERROR`, `p5ctl rtc get ERROR`, malformed
-    `epoch=` fragments, or extra snapshots) immediately returns `None`.
+    `p5ctl rtc get`) or a complete snapshot line whose calendar date/time
+    matches `epoch` in UTC bit-for-bit. Any unexpected, error, oversized, or
+    contradictory line immediately returns `None`.
     """
     snapshots: list[tuple[int, int]] = []
     for raw_line in (text or "").splitlines():
@@ -64,10 +65,13 @@ def parse_rtc_get_snapshot(text: str) -> tuple[int, int] | None:
         m = _RTC_SNAPSHOT_RE.match(line)
         if not m:
             return None
-        ep_str, _date_s, _time_s, set_str = m.groups()
+        ep_str, date_s, time_s, set_str = m.groups()
         ep = int(ep_str)
         set_flag = int(set_str)
         if ep < 0 or ep > 0xFFFFFFFF:
+            return None
+        expected_utc = datetime.fromtimestamp(ep, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        if f"{date_s} {time_s}" != expected_utc:
             return None
         snapshots.append((ep, set_flag))
 

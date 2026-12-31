@@ -8,11 +8,11 @@ Reproducible real-silicon verification record for the **openvela (Apache NuttX)*
 - **Debug Probe**: On-board MCU-Link (SEGGER J-Link MCU-Link V1, `S/N: 1063531518`, SWD @ `4000 kHz`, device `MCXW727C_M33_0`)
 - **Console**: `/dev/cu.usbmodem0010635315181` (`LPUART1`, `115200 8N1`)
 - **Firmware Artifact (`full`)**:
-  - `out/frdm_mcxw72_full/nuttx.bin` (`343,672` bytes, SHA-256 `a0fb0618301068186ba8036b730d316618a0a638b540b7f30c41d4d3afb2b8be`)
-  - `out/frdm_mcxw72_full/nuttx` (`504,880` bytes, SHA-256 `7ae3e1bd319badb9ef3489e7e3fbf7183065cbfe68b4669d81548493fdeeb4b1`)
+  - `out/frdm_mcxw72_full/nuttx.bin` (`343,760` bytes, SHA-256 `e4ba91d49679bb9e08ff5bec2d12655e2ea5fade3bfdaf64dc71d88de48f5ffd`)
+  - `out/frdm_mcxw72_full/nuttx` (`504,880` bytes, SHA-256 `5148581f612955f72662d418419c656b075fe1b96c50cb48e84cf8d2085af801`)
 - **Firmware Artifact (`canfd`)**:
-  - `out/frdm_mcxw72_canfd/nuttx.bin` (`345,964` bytes, SHA-256 `d38d3864a0c3c0f2fbd228b19aa477129d8a97aa38395b0aff76157520031b7c`)
-  - `out/frdm_mcxw72_canfd/nuttx` (`505,132` bytes, SHA-256 `704bcc14a11bdd09cba98b358b1e5ce28ca14a1a9977a35d09cbcf52d8ddb8af`)
+  - `out/frdm_mcxw72_canfd/nuttx.bin` (`346,044` bytes, SHA-256 `3d0653ec22ebb3da92e57e80bdd21de9e073a23d8de6e092d39b41e6c918093e`)
+  - `out/frdm_mcxw72_canfd/nuttx` (`509,228` bytes, SHA-256 `5af7931aa587f21472e43943f7ec25a87471615f1fe0c101f0388ab69c7ec9c9`)
 - **Flash Safety**: Flashed via hardened MCP `jlink_safe_flash` strictly to CM33_0 application region (`0x00000000`, ELF-to-BIN match + `loadbin` + `verifybin` verified byte-for-byte, `fpb_clear_verified=true`, `nbu_access_requested=false`). No mass-erase executed; factory NBU radio firmware (`0x48800000`), `WDOG1` (`0x4001B000`), and external SPI NOR Flash (`/dev/mtd0`) contents untouched.
 
 ## Reproduction Commands
@@ -61,7 +61,7 @@ Reproducible real-silicon verification record for the **openvela (Apache NuttX)*
 
 ## Phase 4A.2 ISO CAN-FD + Phase 5 Real-Silicon Qualification (`frdm-mcxw72:canfd`)
 
-- **Firmware Artifact**: `out/frdm_mcxw72_canfd/nuttx.bin` (`345,964` bytes, SHA-256 `d38d3864a0c3c0f2fbd228b19aa477129d8a97aa38395b0aff76157520031b7c`), flashed via hardened MCP `jlink_safe_flash` (`fpb_clear_verified=true`, `nbu_access_requested=false`).
+- **Firmware Artifact**: `out/frdm_mcxw72_canfd/nuttx.bin` (`346,044` bytes, SHA-256 `3d0653ec22ebb3da92e57e80bdd21de9e073a23d8de6e092d39b41e6c918093e`), flashed via hardened MCP `jlink_safe_flash` (`fpb_clear_verified=true`, `nbu_access_requested=false`).
 - **Normal Bus-Mode Register Readback (allowlisted J-Link)**:
   - `MCR (0x4003B000) = 0x00830806` (`FDEN=1`, `MAXMB=6` -> `7 x 72B` MBs in 512 B MB RAM, `IRMQ=1`, `SRXDIS=1`)
   - `CTRL1 (0x4003B004) = 0x05630005` (`LPB=0`, `PRESDIV=5`)
